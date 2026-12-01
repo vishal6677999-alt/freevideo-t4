@@ -41,6 +41,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=3)
     parser.add_argument("--width", type=int, default=512)
     parser.add_argument("--height", type=int, default=672)
+    parser.add_argument("--reuse-install", action="store_true",
+                        help="Use a completed installation from this same Kaggle session")
     parser.add_argument("--accept-model-license", action="store_true", required=True,
                         help="Confirm you have reviewed and accepted the MiniMax H3 model license")
     args = parser.parse_args()
@@ -54,13 +56,24 @@ def main():
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, FREEVIDEO_HOME=str(INSTALL))
-    run([sys.executable, str(ROOT / "freevideo_t4_bootstrap.py")])
-    run(["bash", "setup.sh", "--root", str(INSTALL), "--yes", "--accept-model-license"],
-        cwd=FREEVIDEO, env=env, log_path=OUTPUT / "freevideo_setup.log")
+    if args.reuse_install:
+        required = [FREEVIDEO / "freevideo_engine/int8_t4.py",
+                    INSTALL / "envs/unified/bin/python",
+                    INSTALL / "vendor/vdn/src/models/linear_attention/branch.py",
+                    INSTALL / "models/vdn/h3-base",
+                    INSTALL / "models/vdn/stage-dmd-step-250"]
+        missing = [str(path) for path in required if not path.exists()]
+        if missing:
+            parser.error("No completed session installation at: " + ", ".join(missing))
+        print("Reusing this Kaggle session's FreeVideo installation", flush=True)
+    else:
+        run([sys.executable, str(ROOT / "freevideo_t4_bootstrap.py")])
+        run(["bash", "setup.sh", "--root", str(INSTALL), "--yes", "--accept-model-license"],
+            cwd=FREEVIDEO, env=env, log_path=OUTPUT / "freevideo_setup.log")
 
-    # Setup launches ComfyUI, which holds the installation's exclusive GPU lock.
-    run(["bash", "./freevideo", "stop"], cwd=FREEVIDEO, env=env,
-        log_path=OUTPUT / "freevideo_stop.log")
+        # Setup launches ComfyUI, which holds the installation's exclusive GPU lock.
+        run(["bash", "./freevideo", "stop"], cwd=FREEVIDEO, env=env,
+            log_path=OUTPUT / "freevideo_stop.log")
     run([str(INSTALL / "envs/unified/bin/python"), str(ROOT / "patch_vdn_conv_t4.py"), str(INSTALL)],
         log_path=OUTPUT / "freevideo_patch.log")
 
