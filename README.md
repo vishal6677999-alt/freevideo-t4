@@ -39,3 +39,33 @@ If full video generation fails at VDN's BF16 grouped `F.conv2d` with `GET was un
 ```
 
 This checks a small FP16 depthwise convolution and modifies only `vendor/vdn/src/models/linear_attention/branch.py` in that Kaggle installation. It converts that spatial convolution to FP16 on T4 and restores its output dtype. Validate full video output before treating it as a working port.
+
+## One-command Kaggle run
+
+The `run_kaggle.py` entry point reproduces the pinned source patch, installs/verifies the model, stops the ComfyUI server started by setup, patches the T4 depthwise convolution, generates a uniquely named clip, and writes logs and the MP4 to `/kaggle/working`. The generated clip and portrait remain local to Kaggle.
+
+In a notebook with T4 x2 and Internet enabled, run:
+
+```python
+from pathlib import Path
+import subprocess
+import sys
+
+repo = Path("/tmp/freevideo-t4")
+if not (repo / ".git").exists():
+    subprocess.run(["git", "clone", "https://github.com/vishal6677999-alt/freevideo-t4.git", str(repo)], check=True)
+else:
+    subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"], check=True)
+
+subprocess.run([
+    sys.executable, str(repo / "run_kaggle.py"),
+    "--image", "/kaggle/working/riya_hero.webp",
+    "--prompt", "Photorealistic woman gently turning her head with a natural smile.",
+    "--seconds", "3", "--width", "512", "--height", "672",
+    "--accept-model-license",
+], check=True)
+```
+
+Review the [MiniMax H3 model license](https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE) before passing the acceptance flag. Omit `--image` for text-to-video. `512×672` image-to-video is the tested resolution; `576×1024` is the intended 9:16 test and has not yet been verified on T4. A fresh Kaggle session may need to download approximately 49 GiB of model files again. The one-command runner has been syntax-checked locally; its full Kaggle execution still needs verification.
+
+The observed T4 test generated a 73-frame, 512×672 first-frame video in 12.9 minutes with a completed MP4. Visual identity quality is under review.
