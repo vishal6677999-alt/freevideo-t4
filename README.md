@@ -121,6 +121,11 @@ In the completed session, run:
 from pathlib import Path
 import os
 import kagglehub
+import kagglehub.gcs_upload as gcs_upload
+
+# Kagglehub normally creates a second, 49 GiB ZIP above 50 files.
+# Upload individual files instead; the dataset has only two top-level folders.
+gcs_upload.MAX_FILES_TO_UPLOAD = 100_000
 
 source = Path("/tmp/fvroot")
 stage = Path("/tmp/freevideo-t4-cache-upload")
@@ -141,7 +146,7 @@ print(f"Uploading {count} files, {total / 1024**3:.1f} GiB")
 kagglehub.dataset_upload("vishal100333/freevideo-t4-model-cache", str(stage))
 ```
 
-The staging directory uses hard links on the same filesystem, so it does not duplicate the model data. Kagglehub creates the dataset privately. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. If hard linking or upload fails, leave the session open and inspect the error.
+The staging directory uses hard links on the same filesystem, so it does not duplicate the model data. The temporary Kagglehub threshold override avoids its automatic large ZIP and uploads the files individually. Kagglehub creates the dataset privately. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. If hard linking or upload fails, leave the session open and inspect the error.
 
 In a **new** Kaggle session, attach the private dataset under **Add Input**, then run the normal clone/update cell. Supply the mounted root to the runner:
 
