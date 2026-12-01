@@ -84,11 +84,13 @@ def main():
     done = json.loads(args.checkpoint.read_text(encoding="utf-8")) if args.checkpoint.is_file() else {}
     if args.preserve_old_03:
         expected = [f"{args.name}-{index:02d}" for index in range(3)]
-        if done.get("completed") != expected:
-            parser.error("Expected exactly shards 00-02 checkpointed before preserving 03")
-        done["completed"].append(f"{args.name}-03")
-        done["count"] = len(groups)
-        save(args.checkpoint, done)
+        completed = done.get("completed", [])
+        if completed == expected:
+            done["completed"].append(f"{args.name}-03")
+            done["count"] = len(groups)
+            save(args.checkpoint, done)
+        elif completed[:4] != expected + [f"{args.name}-03"]:
+            parser.error("Expected shards 00-03 checkpointed before preserving 03")
     if done.get("count", len(groups)) != len(groups):
         # The first run completed shards 00, 01, and 02 before the 250-file
         # shard 03 timed out. A 49-file limit leaves those first three groups
