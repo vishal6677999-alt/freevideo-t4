@@ -31,6 +31,8 @@ def main():
                         default=Path("/kaggle/working/freevideo-cache-shards-checkpoint.json"))
     parser.add_argument("--owner", default="vishal100333")
     parser.add_argument("--name", default="freevideo-t4-cache")
+    parser.add_argument("--preserve-old-03", action="store_true",
+                        help="Keep the original 250-file shard 03 after Kaggle confirmed its title exists")
     args = parser.parse_args()
     stage = args.stage.resolve()
     tokens = json.loads(args.tokens.read_text(encoding="utf-8"))
@@ -53,9 +55,40 @@ def main():
         size += stat.st_size
     if group:
         groups.append(group)
+    if args.preserve_old_03:
+        rows = [row for part in groups for row in part]
+        legacy, group, size = [], [], 0
+        for row in rows:
+            if group and (len(group) >= 250 or size + row[1] > 8 * GIB):
+                legacy.append(group)
+                group, size = [], 0
+            group.append(row)
+            size += row[1]
+        if group:
+            legacy.append(group)
+        if [len(part) for part in legacy[:4]] != [5, 1, 49, 250]:
+            parser.error("Original shard layout differs; refusing to remap shard 03")
+        offset = sum(len(part) for part in legacy[:4])
+        groups = legacy[:4]
+        group, size = [], 0
+        for row in rows[offset:]:
+            if group and (len(group) >= 49 or size + row[1] > 8 * GIB):
+                groups.append(group)
+                group, size = [], 0
+            group.append(row)
+            size += row[1]
+        if group:
+            groups.append(group)
     if len(groups) > 80:
         parser.error("Unexpected number of shards")
     done = json.loads(args.checkpoint.read_text(encoding="utf-8")) if args.checkpoint.is_file() else {}
+    if args.preserve_old_03:
+        expected = [f"{args.name}-{index:02d}" for index in range(3)]
+        if done.get("completed") != expected:
+            parser.error("Expected exactly shards 00-02 checkpointed before preserving 03")
+        done["completed"].append(f"{args.name}-03")
+        done["count"] = len(groups)
+        save(args.checkpoint, done)
     if done.get("count", len(groups)) != len(groups):
         # The first run completed shards 00, 01, and 02 before the 250-file
         # shard 03 timed out. A 49-file limit leaves those first three groups
