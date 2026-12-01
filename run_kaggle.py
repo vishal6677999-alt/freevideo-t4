@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -107,7 +108,26 @@ def main():
             if not model_library.is_dir() or len(candidates) != 1:
                 parser.error("Cache must contain models/ and exactly one "
                              "prepared/*/int8-convrot/cache/manifest.json: " + str(cache_root))
-            setup += ["--cache", str(candidates[0].parent), "--reuse-models",
+            # FreeVideo validates AdaLN assets using Path.resolve() and requires
+            # them to stay inside the prepared cache. Dataset symlinks resolve
+            # outside the union, so materialize only the tables in its manifest.
+            prepared_cache = candidates[0].parent
+            manifest = json.loads(candidates[0].read_text(encoding="utf-8"))
+            for table in manifest.get("adaln_tables", []):
+                for row in table["files"]:
+                    relative = Path(row["file"])
+                    if relative.is_absolute() or ".." in relative.parts:
+                        parser.error("Unsafe AdaLN asset path: " + str(relative))
+                    asset = prepared_cache / relative
+                    if asset.is_symlink():
+                        original = asset.resolve(strict=True)
+                        if not any(original.is_relative_to(root) for root in roots):
+                            parser.error("AdaLN asset outside the attached datasets: " + str(asset))
+                        asset.unlink()
+                        shutil.copy2(original, asset)
+                    elif not asset.is_file():
+                        parser.error("AdaLN asset missing: " + str(asset))
+            setup += ["--cache", str(prepared_cache), "--reuse-models",
                       str(model_library), "--prepared-format", "int8"]
             print("Using attached model cache:", cache_root, flush=True)
         run(setup, cwd=FREEVIDEO, env=env, log_path=OUTPUT / "freevideo_setup.log")
