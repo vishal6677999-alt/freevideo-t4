@@ -111,6 +111,32 @@ subprocess.run([
 
 A 73-frame 1088×1920 image-to-video clip completed on one T4. Center-crop four pixels on each side for 1080×1920.
 
+## Fresh-session cache preflight
+
+With T4 x2 and Internet enabled, attach the 38 private datasets in a new Kaggle notebook via `kagglehub.dataset_download`. This is a read-only cache check; do not start the installer until all 38 are accessible and the prepared manifest is present:
+
+```python
+from pathlib import Path
+import kagglehub
+
+roots = []
+for index in range(38):
+    handle = f"vishal100333/freevideo-t4-cache-{index:02d}"
+    root = Path(kagglehub.dataset_download(handle))
+    assert root.is_dir(), f"Missing mounted dataset: {handle}"
+    roots.append(root)
+    if index % 5 == 0 or index == 37:
+        print(f"Attached {index + 1}/38:", root)
+manifests = [
+    path for root in roots
+    for path in root.glob("prepared/*/int8-convrot/cache/manifest.json")
+]
+assert len(manifests) == 1, f"Expected one prepared cache manifest, found {len(manifests)}"
+print("CACHE_SHARDS_READY=38", "manifest:", manifests[0])
+```
+
+If that succeeds, clone/pull this repository and run `run_kaggle.py --setup-only --accept-model-license` with `--model-cache-root` repeated for every root. It prints `SETUP_SECONDS` and `INSTALL_READY` without generating a video. The cache-backed setup is untested until this fresh-session run completes.
+
 ## Cache upload status
 
 The Kaggle run submitted all 38 private datasets `vishal100333/freevideo-t4-cache-00` through `-37` using the checkpointed file tokens. Each creation request returned success and the final script exited with code 0. Server-side processing, attachment of all 38 datasets, reconstruction of the model tree, and fresh-session setup timing have **not** yet been verified. Do not treat cache-backed generation as production-ready until a fresh-session run succeeds.
