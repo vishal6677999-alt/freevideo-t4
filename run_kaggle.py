@@ -44,8 +44,8 @@ def main():
     parser.add_argument("--height", type=int, default=672)
     parser.add_argument("--reuse-install", action="store_true",
                         help="Use a completed installation from this same Kaggle session")
-    parser.add_argument("--model-cache-root", type=Path,
-                        help="Attached private Kaggle dataset root with models/ and prepared/ directories")
+    parser.add_argument("--model-cache-root", type=Path, action="append",
+                        help="Attached Kaggle model cache root; repeat for a cache split across datasets")
     parser.add_argument("--accept-model-license", action="store_true", required=True,
                         help="Confirm you have reviewed and accepted the MiniMax H3 model license")
     args = parser.parse_args()
@@ -77,7 +77,27 @@ def main():
         setup = ["bash", "setup.sh", "--root", str(INSTALL), "--yes",
                  "--accept-model-license", "--no-launch"]
         if args.model_cache_root:
-            cache_root = args.model_cache_root.resolve()
+            roots = [root.resolve() for root in args.model_cache_root]
+            if len(roots) == 1:
+                cache_root = roots[0]
+            else:
+                cache_root = Path("/tmp/freevideo-t4-cache-union")
+                cache_root.mkdir(parents=True, exist_ok=True)
+                for root in roots:
+                    if not root.is_dir():
+                        parser.error("Cache root missing: " + str(root))
+                    for source in root.rglob("*"):
+                        if not source.is_file():
+                            continue
+                        target = cache_root / source.relative_to(root)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        if target.is_symlink():
+                            if target.resolve() != source.resolve():
+                                parser.error("Conflicting cache file: " + str(target))
+                        elif target.exists():
+                            parser.error("Conflicting cache file: " + str(target))
+                        else:
+                            target.symlink_to(source.resolve())
             model_library = cache_root / "models"
             prepared_root = cache_root / "prepared"
             candidates = sorted(prepared_root.glob("*/int8-convrot/cache/manifest.json"))
@@ -111,3 +131,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
