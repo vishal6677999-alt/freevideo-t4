@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import uuid
 
 
@@ -43,6 +44,8 @@ def main():
     parser.add_argument("--height", type=int, default=672)
     parser.add_argument("--reuse-install", action="store_true",
                         help="Use a completed installation from this same Kaggle session")
+    parser.add_argument("--model-cache-root", type=Path,
+                        help="Attached private Kaggle dataset root with models/ and prepared/ directories")
     parser.add_argument("--accept-model-license", action="store_true", required=True,
                         help="Confirm you have reviewed and accepted the MiniMax H3 model license")
     args = parser.parse_args()
@@ -53,6 +56,8 @@ def main():
         parser.error(f"Input image is missing or empty: {args.image}")
     if not args.accept_model_license:
         parser.error("Read the MiniMax H3 license, then pass --accept-model-license")
+    if args.reuse_install and args.model_cache_root:
+        parser.error("--reuse-install and --model-cache-root cannot be combined")
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, FREEVIDEO_HOME=str(INSTALL))
@@ -67,13 +72,23 @@ def main():
             parser.error("No completed session installation at: " + ", ".join(missing))
         print("Reusing this Kaggle session's FreeVideo installation", flush=True)
     else:
+        started = time.monotonic()
         run([sys.executable, str(ROOT / "freevideo_t4_bootstrap.py")])
-        run(["bash", "setup.sh", "--root", str(INSTALL), "--yes", "--accept-model-license"],
-            cwd=FREEVIDEO, env=env, log_path=OUTPUT / "freevideo_setup.log")
-
-        # Setup launches ComfyUI, which holds the installation's exclusive GPU lock.
-        run(["bash", "./freevideo", "stop"], cwd=FREEVIDEO, env=env,
-            log_path=OUTPUT / "freevideo_stop.log")
+        setup = ["bash", "setup.sh", "--root", str(INSTALL), "--yes",
+                 "--accept-model-license", "--no-launch"]
+        if args.model_cache_root:
+            cache_root = args.model_cache_root.resolve()
+            model_library = cache_root / "models"
+            prepared_root = cache_root / "prepared"
+            candidates = sorted(prepared_root.glob("*/int8-convrot/cache/manifest.json"))
+            if not model_library.is_dir() or len(candidates) != 1:
+                parser.error("Cache must contain models/ and exactly one "
+                             "prepared/*/int8-convrot/cache/manifest.json: " + str(cache_root))
+            setup += ["--cache", str(candidates[0].parent), "--reuse-models",
+                      str(model_library), "--prepared-format", "int8"]
+            print("Using attached model cache:", cache_root, flush=True)
+        run(setup, cwd=FREEVIDEO, env=env, log_path=OUTPUT / "freevideo_setup.log")
+        print(f"SETUP_SECONDS={time.monotonic() - started:.1f}", flush=True)
     run([str(INSTALL / "envs/unified/bin/python"), str(ROOT / "patch_vdn_conv_t4.py"), str(INSTALL)],
         log_path=OUTPUT / "freevideo_patch.log")
 
