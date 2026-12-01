@@ -95,3 +95,20 @@ subprocess.run([
 ```
 
 The runner prints `VIDEO_READY=/kaggle/working/...` after verifying the MP4 exists and writes logs beside it. The 576×1024 T4 run is the next experiment, not a proven capacity. On a new Kaggle session, the model download may repeat. The exact same setup can be retried safely within a session because the source bootstrap rebuilds only its managed files and the runner chooses a new output name.
+
+## Run another clip in the same Kaggle session
+
+After a completed setup, add `--reuse-install` to the `run_kaggle.py` command. The runner checks for the local model and environment, patches the VDN convolution if needed, and generates a new unique MP4. The normal first run remains necessary in a new Kaggle session because `/tmp/fvroot` is session storage. A persistent attached model copy would be required to avoid downloading the weights across sessions.
+
+```python
+subprocess.run([
+    sys.executable, str(repo / "run_kaggle.py"),
+    "--reuse-install",
+    "--image", "/kaggle/working/riya_full_body.webp",
+    "--prompt", "Photorealistic woman sitting on stone steps. She straightens her posture, turns toward the camera, smiles naturally, and brushes back a strand of hair. Keep her face, outfit and surroundings consistent. Fixed camera, no cuts.",
+    "--seconds", "3", "--width", "1088", "--height", "1920",
+    "--accept-model-license",
+], check=True)
+```
+
+The 1088×1920 resolution has not been proven on T4. A generated MP4 at that size can be center-cropped by four pixels on each side to 1080×1920.
