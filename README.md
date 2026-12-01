@@ -115,38 +115,23 @@ A 73-frame 1088×1920 image-to-video clip completed on one T4. Center-crop four 
 
 A Kaggle notebook saves at most 20 GiB of output, too little for this installation's roughly 49 GiB of model files. Save the model directories as a **private Kaggle dataset** (up to 200 GiB) while the successful session is still open. Do not include credentials, `envs/`, or the rest of `/tmp/fvroot`.
 
-In the completed session, run:
+In the completed session, the original direct Kagglehub upload created an uncompressed temporary ZIP and failed when the filesystem became read-only. A second direct attempt uploaded about 194 files and then received HTTP 404 before creating the dataset. The staged hard links remain in `/tmp/freevideo-t4-cache-upload`.
+
+Use the checkpointed uploader from the current repository instead. It uploads one file at a time, retries temporary errors, and records blob tokens in `/kaggle/working/freevideo-cache-upload-checkpoint.json`. If it stops, run the same cell again in the **same session** to continue:
 
 ```python
-from pathlib import Path
-import os
-import kagglehub
-import kagglehub.gcs_upload as gcs_upload
+import subprocess
+import sys
 
-# Kagglehub normally creates a second, 49 GiB ZIP above 50 files.
-# Upload individual files instead; the dataset has only two top-level folders.
-gcs_upload.MAX_FILES_TO_UPLOAD = 100_000
-
-source = Path("/tmp/fvroot")
-stage = Path("/tmp/freevideo-t4-cache-upload")
-stage.mkdir(exist_ok=True)
-count = total = 0
-for folder in ("models", "prepared"):
-    base = source / folder
-    assert base.is_dir(), f"Missing model folder: {base}"
-    for file in base.rglob("*"):
-        if file.is_file():
-            target = stage / file.relative_to(source)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if not target.exists():
-                os.link(file.resolve(), target)
-            count += 1
-            total += file.stat().st_size
-print(f"Uploading {count} files, {total / 1024**3:.1f} GiB")
-kagglehub.dataset_upload("vishal100333/freevideo-t4-model-cache", str(stage))
+subprocess.run(["git", "-C", "/tmp/freevideo-t4", "pull", "--ff-only"], check=True)
+subprocess.run([
+    sys.executable, "/tmp/freevideo-t4/upload_cache_resume.py",
+    "--stage", "/tmp/freevideo-t4-cache-upload",
+    "--dataset", "vishal100333/freevideo-t4-model-cache",
+], check=True)
 ```
 
-The staging directory uses hard links on the same filesystem, so it does not duplicate the model data. The temporary Kagglehub threshold override avoids its automatic large ZIP and uploads files individually. In the first Kaggle attempt, this uploaded 194 files before Kaggle's blob API returned HTTP 404; no dataset was created. Treat this path as experimental and do not stop the original session until a complete private dataset is verified. If Kagglehub fails, its uploaded blobs do not make a usable dataset. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. If hard linking or upload fails, leave the session open and inspect the error.
+The early successful blobs from the failed Kagglehub attempt were not checkpointed, so they are uploaded again once. This script uses Kagglehub internal file-level APIs and has only been syntax-checked; dataset creation and restoration remain unverified. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. Keep the notebook private: the checkpoint contains temporary upload tokens.
 
 In a **new** Kaggle session, attach the private dataset under **Add Input**, then run the normal clone/update cell. Supply the mounted root to the runner:
 
