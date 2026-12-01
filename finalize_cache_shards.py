@@ -46,18 +46,25 @@ def main():
         record = tokens.get(relative)
         if not record or record.get("size") != stat.st_size or record.get("mtime_ns") != stat.st_mtime_ns:
             parser.error("Incomplete or changed file token: " + relative)
-        if group and (len(group) >= 250 or size + stat.st_size > 8 * GIB):
+        if group and (len(group) >= 49 or size + stat.st_size > 8 * GIB):
             groups.append(group)
             group, size = [], 0
         group.append((relative, stat.st_size, record["token"]))
         size += stat.st_size
     if group:
         groups.append(group)
-    if len(groups) > 30:
+    if len(groups) > 80:
         parser.error("Unexpected number of shards")
     done = json.loads(args.checkpoint.read_text(encoding="utf-8")) if args.checkpoint.is_file() else {}
     if done.get("count", len(groups)) != len(groups):
-        parser.error("Shard plan changed")
+        # The first run completed shards 00, 01, and 02 before the 250-file
+        # shard 03 timed out. A 49-file limit leaves those first three groups
+        # unchanged, so only the remaining files need a new plan.
+        expected = [f"{args.name}-{index:02d}" for index in range(3)]
+        if done.get("completed") != expected or [len(g) for g in groups[:3]] != [5, 1, 49]:
+            parser.error("Shard plan changed; existing completed datasets cannot be remapped safely")
+        done["count"] = len(groups)
+        save(args.checkpoint, done)
     done.setdefault("count", len(groups))
     done.setdefault("completed", [])
     print(f"Creating {len(groups)} private datasets from existing blob tokens; no file reupload", flush=True)
