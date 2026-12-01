@@ -1,0 +1,130 @@
+"""Recreate the experimental FreeVideo T4 port in a disposable Kaggle session.
+
+This pins the upstream source and fails if its expected contents change.
+The port has passed isolated INT8 math tests, not full H3 inference.
+"""
+from pathlib import Path
+import subprocess
+import sys
+
+UPSTREAM = "https://github.com/FlashML-org/FreeVideo.git"
+REVISION = "4002a29f3483165236f866242267f7b5b9fdb6c5"
+ROOT = Path("/tmp/t4work/FreeVideo")
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+if not (ROOT / ".git").exists():
+    ROOT.parent.mkdir(parents=True, exist_ok=True)
+    run("git", "clone", "--no-checkout", UPSTREAM, str(ROOT))
+
+run("git", "-C", str(ROOT), "checkout", "--detach", REVISION)
+actual = subprocess.check_output(
+    ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
+).strip()
+if actual != REVISION:
+    raise RuntimeError(f"Unexpected upstream revision: {actual}")
+
+engine = ROOT / "freevideo_engine"
+edits = [
+    ("hardware.py", "if (8, 0) <= self.capability < (8, 9):", "if (7, 5) <= self.capability < (8, 9):"),
+    ("hardware.py", "admitted = known and capability >= (8, 0)", "admitted = known and capability >= (7, 5)"),
+    ("hardware.py", "minimum_capability=[8, 0]", "minimum_capability=[7, 5]"),
+    ("portable.py", "hardware.capability < (8, 0)", "hardware.capability < (7, 5)"),
+    ("capabilities.py", "or cap[0] < 8 or not 0 <= cap[1] <= 9", "or (cap[0], cap[1]) < (7, 5) or not 0 <= cap[1] <= 9"),
+    ("backends/cuda_attention.py",
+     "        backend = SDPBackend.CUDNN_ATTENTION if leg == 'cudnn' else SDPBackend.FLASH_ATTENTION\n",
+     "        backend = SDPBackend.CUDNN_ATTENTION if leg == 'cudnn' else SDPBackend.FLASH_ATTENTION\n"
+     "        import torch as _t\n"
+     "        if _t.cuda.get_device_capability()[0] < 8:\n"
+     "            backend = SDPBackend.EFFICIENT_ATTENTION\n"),
+    ("probe.py",
+     "if backend == 'torch-flash' and not torch.backends.cuda.is_flash_attention_available():",
+     "if backend == 'torch-flash' and torch.cuda.get_device_capability()[0] >= 8 and not torch.backends.cuda.is_flash_attention_available():"),
+]
+
+for name, old, new in edits:
+    path = engine / name
+    source = path.read_text(encoding="utf-8")
+    if source.count(old) != 1:
+        raise RuntimeError(f"Expected exactly one match in {name}: {old[:70]!r}")
+    path.write_text(source.replace(old, new), encoding="utf-8")
+
+fallback = '''"""Experimental ConvRot fallback for T4 using torch._int_mm."""
+import torch
+
+GROUP = 256
+_H16 = {}
+_TEMP_BYTES = 192 << 20
+
+
+def hadamard16(device):
+    key = str(device)
+    if key not in _H16:
+        h4 = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1],
+                           [1, -1, 1, 1], [-1, 1, 1, 1]], dtype=torch.float32)
+        _H16[key] = (torch.kron(h4, h4) / 4).to(device).contiguous()
+    return _H16[key]
+
+
+def rotate_quantize(value):
+    rows = value.reshape(-1, value.shape[-1])
+    m, k = rows.shape
+    if k % GROUP:
+        raise ValueError("ConvRot activations need a multiple of 256 channels")
+    h = hadamard16(rows.device)
+    ht = h.t().contiguous()
+    quantized = torch.empty((m, k), device=rows.device, dtype=torch.int8)
+    scales = torch.empty(m, device=rows.device, dtype=torch.float32)
+    step = max(16, _TEMP_BYTES // (k * 4 * 3))
+    for a in range(0, m, step):
+        x = rows[a:a + step].float().reshape(-1, k // GROUP, 16, 16)
+        y = torch.matmul(ht, torch.matmul(x, h)).reshape(-1, k)
+        scale = y.abs().amax(1).clamp_min_(1e-12) / 127.
+        scales[a:a + step] = scale
+        quantized[a:a + step] = torch.round(y / scale[:, None]).clamp_(-127., 127.).to(torch.int8)
+    return quantized, scales
+
+
+def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.float16):
+    values, scales = quantized
+    m, k = values.shape
+    n, weight_k = weight.shape
+    if k != weight_k or k % 128:
+        raise ValueError("Int8 projection widths differ or are not multiples of 128")
+    weight_scale = weight_scale.reshape(-1).float()
+    bias = None if bias is None else bias.float()
+    output = torch.empty((m, n), device=values.device, dtype=out_dtype)
+    wt = weight.t()
+    step = max(32, (_TEMP_BYTES // (n * 4)) // 16 * 16)
+    for a in range(0, m, step):
+        b = min(a + step, m)
+        chunk = values[a:b]
+        if b - a <= 16:
+            chunk = torch.cat([chunk, chunk.new_zeros(17 - (b - a), k)])
+        try:
+            acc = torch._int_mm(chunk, wt)
+        except RuntimeError:
+            acc = torch._int_mm(chunk, wt.contiguous())
+        out = acc[:b - a].float()
+        out.mul_(scales[a:b, None]).mul_(weight_scale[None, :])
+        if bias is not None:
+            out.add_(bias[None, :])
+        output[a:b] = out.to(out_dtype)
+    return output
+'''
+
+(engine / "int8_t4.py").write_text(fallback, encoding="utf-8")
+ops = engine / "int8_ops.py"
+source = ops.read_text(encoding="utf-8")
+hook = (
+    "\n# Experimental T4 fallback for unsupported Triton int8 tl.dot.\n"
+    "if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:\n"
+    "    from .int8_t4 import rotate_quantize, matmul\n"
+)
+ops.write_text(source + hook, encoding="utf-8")
+for path in [engine / "int8_t4.py", ops]:
+    compile(path.read_text(encoding="utf-8"), str(path), "exec")
+print(f"Patched FreeVideo {actual} at {ROOT}")
