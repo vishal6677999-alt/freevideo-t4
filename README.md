@@ -2,7 +2,7 @@
 
 Pinned upstream FreeVideo revision: `4002a29f3483165236f866242267f7b5b9fdb6c5`.
 
-This repository preserves the T4 compatibility edits and the PyTorch INT8 projection fallback used in the Kaggle probe. It does not contain model weights. The reported probe passed on both Tesla T4 cards for M=1, 16, 17, 65, K=512 and N=256. Full MiniMax H3 inference and video quality have not yet been verified.
+This repository preserves the T4 compatibility edits and the PyTorch INT8 projection fallback used in the Kaggle probe. It does not contain model weights. The reported probe passed on both Tesla T4 cards for M=1, 16, 17, 65, K=512 and N=256. End-to-end MiniMax H3 video generation has succeeded on Tesla T4, including a 73-frame 1088×1920 portrait clip.
 
 ## Recreate the patch in a Kaggle notebook
 
@@ -28,9 +28,7 @@ The script checks out the exact upstream revision, applies the T4 edits and writ
 
 ## Status
 
-The installation dry run accepted both cards after patching, but reported `probe-required`, an Ampere classification, and a local Sage2 build. A working end-to-end model generation remains to be demonstrated before this port can replace the video worker. The existing Z-Image character LoRA is for the hero image and cannot be used directly as an H3 LoRA.
-
-## After setup on Tesla T4
+The T4 patch passed INT8 and attention probes on both GPUs. A 73-frame 1088×1920 image-to-video clip completed on one T4. A fresh-session dataset-backed install and longer reel lengths remain unverified. The existing Z-Image character LoRA is for the hero image and cannot be used directly as an H3 LoRA. ## After setup on Tesla T4
 
 If full video generation fails at VDN's BF16 grouped `F.conv2d` with `GET was unable to find an engine`, run the targeted experiment with FreeVideo's installed Python:
 
@@ -66,7 +64,7 @@ subprocess.run([
 ], check=True)
 ```
 
-Review the [MiniMax H3 model license](https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE) before passing the acceptance flag. Omit `--image` for text-to-video. `512×672` image-to-video is the tested resolution; `576×1024` is the intended 9:16 test and has not yet been verified on T4. A fresh Kaggle session may need to download approximately 49 GiB of model files again. The one-command runner has been syntax-checked locally; its full Kaggle execution still needs verification.
+Review the [MiniMax H3 model license](https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE) before passing the acceptance flag. Omit `--image` for text-to-video. `512×672` image-to-video is the tested resolution; `576×1024` is the intended 9:16 test and has not yet been verified on T4. A fresh Kaggle session may need to download approximately 49 GiB of model files again. The one-command runner has generated a clip in Kaggle. The new cache-backed installation path has only been syntax-checked and must be tested in a fresh session.
 
 The observed T4 test generated a 73-frame, 512×672 first-frame video in 12.9 minutes with a completed MP4. The uploaded test video was visually reviewed: the portrait identity remains recognizable over the three-second head turn. Full-body motion and 9:16 output are still unverified.
 
@@ -111,4 +109,51 @@ subprocess.run([
 ], check=True)
 ```
 
-The 1088×1920 resolution has not been proven on T4. A generated MP4 at that size can be center-cropped by four pixels on each side to 1080×1920.
+A 73-frame 1088×1920 image-to-video clip completed on one T4. Center-crop four pixels on each side for 1080×1920.
+
+## Cache models between Kaggle sessions
+
+A Kaggle notebook saves at most 20 GiB of output, too little for this installation's roughly 49 GiB of model files. Save the model directories as a **private Kaggle dataset** (up to 200 GiB) while the successful session is still open. Do not include credentials, `envs/`, or the rest of `/tmp/fvroot`.
+
+In the completed session, run:
+
+```python
+from pathlib import Path
+import os
+import kagglehub
+
+source = Path("/tmp/fvroot")
+stage = Path("/tmp/freevideo-t4-cache-upload")
+stage.mkdir(exist_ok=True)
+count = total = 0
+for folder in ("models", "prepared"):
+    base = source / folder
+    assert base.is_dir(), f"Missing model folder: {base}"
+    for file in base.rglob("*"):
+        if file.is_file():
+            target = stage / file.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                os.link(file.resolve(), target)
+            count += 1
+            total += file.stat().st_size
+print(f"Uploading {count} files, {total / 1024**3:.1f} GiB")
+kagglehub.dataset_upload("vishal100333/freevideo-t4-model-cache", str(stage))
+```
+
+The staging directory uses hard links on the same filesystem, so it does not duplicate the model data. Kagglehub creates the dataset privately. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. If hard linking or upload fails, leave the session open and inspect the error.
+
+In a **new** Kaggle session, attach the private dataset under **Add Input**, then run the normal clone/update cell. Supply the mounted root to the runner:
+
+```python
+subprocess.run([
+    sys.executable, str(repo / "run_kaggle.py"),
+    "--model-cache-root", "/kaggle/input/freevideo-t4-model-cache",
+    "--image", "/kaggle/working/riya_full_body.webp",
+    "--prompt", "Photorealistic woman seated on stone steps, smiling and gently moving.",
+    "--seconds", "3", "--width", "1088", "--height", "1920",
+    "--accept-model-license",
+], check=True)
+```
+
+The runner invokes the upstream installer with its existing `--cache` and `--reuse-models` options, so it verifies imported files and downloads only missing weights. The prepared INT8 transformer is read from the attached dataset; other model files may be copied into the writable installation because Kaggle inputs are read-only. It also uses `--no-launch` to skip the unused ComfyUI server, and prints `SETUP_SECONDS` after setup. Fresh-session behavior and actual time savings need a Kaggle test before relying on this path for the bot.
