@@ -52,12 +52,21 @@ edits = [
      "if backend == 'torch-flash' and torch.cuda.get_device_capability()[0] >= 8 and not torch.backends.cuda.is_flash_attention_available():"),
 ]
 
+originals = {}
 for name, old, new in edits:
-    path = engine / name
-    source = path.read_text(encoding="utf-8")
+    if name not in originals:
+        # Checkout keeps uncommitted changes when HEAD is already at REVISION.
+        # Rebuild only files managed by this bootstrap from the pinned commit.
+        originals[name] = subprocess.check_output(
+            ["git", "-C", str(ROOT), "show", f"{REVISION}:freevideo_engine/{name}"]
+        ).decode("utf-8")
+    source = originals[name]
     if source.count(old) != 1:
         raise RuntimeError(f"Expected exactly one match in {name}: {old[:70]!r}")
-    path.write_text(source.replace(old, new), encoding="utf-8")
+    originals[name] = source.replace(old, new)
+
+for name, source in originals.items():
+    (engine / name).write_text(source, encoding="utf-8")
 
 fallback = '''"""Experimental ConvRot fallback for T4 using torch._int_mm."""
 import torch
@@ -125,7 +134,9 @@ def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.float16):
 
 (engine / "int8_t4.py").write_text(fallback, encoding="utf-8")
 ops = engine / "int8_ops.py"
-source = ops.read_text(encoding="utf-8")
+source = subprocess.check_output(
+    ["git", "-C", str(ROOT), "show", f"{REVISION}:freevideo_engine/int8_ops.py"]
+).decode("utf-8")
 hook = (
     "\n# Experimental T4 fallback for unsupported Triton int8 tl.dot.\n"
     "if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:\n"
