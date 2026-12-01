@@ -39,7 +39,14 @@ edits = [
      "        backend = SDPBackend.CUDNN_ATTENTION if leg == 'cudnn' else SDPBackend.FLASH_ATTENTION\n"
      "        import torch as _t\n"
      "        if _t.cuda.get_device_capability()[0] < 8:\n"
-     "            backend = SDPBackend.EFFICIENT_ATTENTION\n"),
+     "            backend = SDPBackend.EFFICIENT_ATTENTION\n"
+     "            original_dtype = q.dtype\n"
+     "            q, k, v = q.half(), k.half(), v.half()\n"),
+    ("backends/cuda_attention.py",
+     "        return result.transpose(1, 2)\n",
+     "        if _t.cuda.get_device_capability(q.device)[0] < 8:\n"
+     "            result = result.to(original_dtype)\n"
+     "        return result.transpose(1, 2)\n"),
     ("probe.py",
      "if backend == 'torch-flash' and not torch.backends.cuda.is_flash_attention_available():",
      "if backend == 'torch-flash' and torch.cuda.get_device_capability()[0] >= 8 and not torch.backends.cuda.is_flash_attention_available():"),
