@@ -151,7 +151,7 @@ subprocess.run([
 ], check=True)
 ```
 
-It groups at most 250 files and 8 GiB per dataset, saves completion in `/kaggle/working/freevideo-cache-shards-checkpoint.json`, and prints each dataset link. If a create request times out, check that link in the signed-in browser before rerunning; the server may have finished after the client timed out. The shard creation path is syntax-checked but untested in Kaggle.
+It now groups at most 49 files and 8 GiB per dataset (after a 250-file shard returned HTTP 499), preserves the first three completed shards, and saves completion in `/kaggle/working/freevideo-cache-shards-checkpoint.json`, and prints each dataset link. If a create request times out, check that link in the signed-in browser before rerunning; the server may have finished after the client timed out. The shard creation path is syntax-checked but untested in Kaggle.
 
 In a new session, attach **all** created private datasets under **Add Input**. Repeat `--model-cache-root` for every mounted shard, for example:
 
