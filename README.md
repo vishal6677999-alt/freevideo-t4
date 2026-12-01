@@ -138,6 +138,40 @@ subprocess.run([
 
 The early successful blobs from the failed Kagglehub attempt were not checkpointed, so they are uploaded again once. This script uses Kagglehub internal file-level APIs and has only been syntax-checked; dataset creation and restoration remain unverified. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. Keep the notebook private: the checkpoint contains temporary upload tokens.
 
+### Submit smaller datasets without uploading model bytes again
+
+The first 1,911-file `CreateDataset` request returned HTTP 504 and a repeated final request stalled. The per-file token checkpoint still contains every uploaded blob. If the signed-in **Your Datasets** page does not show the dataset, use `finalize_cache_shards.py` to create several smaller private datasets from the existing tokens. It will upload **no model bytes**:
+
+```python
+subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"], check=True)
+subprocess.run([
+    sys.executable, str(repo / "finalize_cache_shards.py"),
+    "--stage", "/tmp/freevideo-t4-cache-upload",
+    "--tokens", "/kaggle/working/freevideo-cache-upload-checkpoint.json",
+], check=True)
+```
+
+It groups at most 250 files and 8 GiB per dataset, saves completion in `/kaggle/working/freevideo-cache-shards-checkpoint.json`, and prints each dataset link. If a create request times out, check that link in the signed-in browser before rerunning; the server may have finished after the client timed out. The shard creation path is syntax-checked but untested in Kaggle.
+
+In a new session, attach **all** created private datasets under **Add Input**. Repeat `--model-cache-root` for every mounted shard, for example:
+
+```python
+roots = sorted(Path("/kaggle/input").glob("freevideo-t4-cache-*"))
+assert roots, "Attach all cache shard datasets first"
+command = [sys.executable, str(repo / "run_kaggle.py")]
+for root in roots:
+    command += ["--model-cache-root", str(root)]
+command += [
+    "--image", "/kaggle/working/riya_full_body.webp",
+    "--prompt", "Photorealistic woman seated on stone steps, smiling gently.",
+    "--seconds", "3", "--width", "1088", "--height", "1920",
+    "--accept-model-license",
+]
+subprocess.run(command, check=True)
+```
+
+The runner builds a symlink union of the mounted shards before invoking FreeVideo's verified model import. Verify every shard is attached before running. If the shard backend also fails, the archive uploader below remains an untested fallback that would transfer 49 GiB again.
+
 ### If the 1,911-file dataset creation times out
 
 The first full upload checkpointed all 1,911 blob tokens, but Kaggle returned HTTP 504 on `CreateDataset`. Retrying that final request can also stall. Confirm in the signed-in Kaggle **Your Datasets** page whether `freevideo-t4-model-cache` was created before another attempt. If not, use the smaller-archive uploader in the **same** session. This starts a new approximately 49 GiB upload, but avoids both the oversized temporary ZIP and the 1,911-token creation request:
