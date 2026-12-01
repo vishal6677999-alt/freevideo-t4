@@ -1,0 +1,94 @@
+"""Create smaller Kaggle datasets from already-uploaded FreeVideo blob tokens.
+
+No model bytes are uploaded by this script. Run in the original Kaggle session
+after upload_cache_resume.py checkpointed every staged file.
+"""
+import argparse
+from http import HTTPStatus
+import json
+from pathlib import Path
+
+from kagglehub import datasets_helpers, gcs_upload
+from kagglehub.clients import BackendError
+from kagglehub.handle import parse_dataset_handle
+
+
+GIB = 1 << 30
+
+
+def save(path, data):
+    temporary = path.with_name(path.name + ".new")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    temporary.replace(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", type=Path, default=Path("/tmp/freevideo-t4-cache-upload"))
+    parser.add_argument("--tokens", type=Path,
+                        default=Path("/kaggle/working/freevideo-cache-upload-checkpoint.json"))
+    parser.add_argument("--checkpoint", type=Path,
+                        default=Path("/kaggle/working/freevideo-cache-shards-checkpoint.json"))
+    parser.add_argument("--owner", default="vishal100333")
+    parser.add_argument("--name", default="freevideo-t4-cache")
+    args = parser.parse_args()
+    stage = args.stage.resolve()
+    tokens = json.loads(args.tokens.read_text(encoding="utf-8"))
+    files = sorted(p for p in stage.rglob("*") if p.is_file())
+    if len(files) < 1000 or not (stage / "models").is_dir() or not (stage / "prepared").is_dir():
+        parser.error("Staged models/ and prepared/ are missing")
+    groups = []
+    group = []
+    size = 0
+    for path in files:
+        relative = path.relative_to(stage).as_posix()
+        stat = path.stat()
+        record = tokens.get(relative)
+        if not record or record.get("size") != stat.st_size or record.get("mtime_ns") != stat.st_mtime_ns:
+            parser.error("Incomplete or changed file token: " + relative)
+        if group and (len(group) >= 250 or size + stat.st_size > 8 * GIB):
+            groups.append(group)
+            group, size = [], 0
+        group.append((relative, stat.st_size, record["token"]))
+        size += stat.st_size
+    if group:
+        groups.append(group)
+    if len(groups) > 30:
+        parser.error("Unexpected number of shards")
+    done = json.loads(args.checkpoint.read_text(encoding="utf-8")) if args.checkpoint.is_file() else {}
+    if done.get("count", len(groups)) != len(groups):
+        parser.error("Shard plan changed")
+    done.setdefault("count", len(groups))
+    done.setdefault("completed", [])
+    print(f"Creating {len(groups)} private datasets from existing blob tokens; no file reupload", flush=True)
+    for index, group in enumerate(groups):
+        slug = f"{args.name}-{index:02d}"
+        handle = f"{args.owner}/{slug}"
+        if slug in done["completed"]:
+            print("Already completed:", handle, flush=True)
+            continue
+        tree = gcs_upload.UploadDirectoryInfo(name="root")
+        for relative, _, token in group:
+            parent = str(Path(relative).parent)
+            node = gcs_upload._get_or_create_upload_directory(tree, parent)
+            node.files.append(token)
+        total = sum(row[1] for row in group) / GIB
+        print(f"Submitting {handle}: {len(group)} files, {total:.1f} GiB", flush=True)
+        try:
+            datasets_helpers._create_dataset(parse_dataset_handle(handle), tree)
+        except BackendError as exc:
+            if exc.error_code != HTTPStatus.CONFLICT:
+                raise
+            print("Already exists:", handle, flush=True)
+        except Exception:
+            print("Submission status unknown. Check this URL before retrying:",
+                  f"https://www.kaggle.com/datasets/{handle}", flush=True)
+            raise
+        done["completed"].append(slug)
+        save(args.checkpoint, done)
+        print("Submitted:", f"https://www.kaggle.com/datasets/{handle}", flush=True)
+    print("SHARDS_SUBMITTED=" + ",".join(f"{args.owner}/{slug}" for slug in done["completed"]), flush=True)
+
+
+if __name__ == "__main__":
+    main()
