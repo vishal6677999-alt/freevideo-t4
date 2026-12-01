@@ -120,12 +120,17 @@ In the completed session, the original direct Kagglehub upload created an uncomp
 Use the checkpointed uploader from the current repository instead. It uploads one file at a time, retries temporary errors, and records blob tokens in `/kaggle/working/freevideo-cache-upload-checkpoint.json`. If it stops, run the same cell again in the **same session** to continue:
 
 ```python
+from pathlib import Path
 import subprocess
 import sys
 
-subprocess.run(["git", "-C", "/tmp/freevideo-t4", "pull", "--ff-only"], check=True)
+repo = Path("/kaggle/working/freevideo-t4-code")
+if not (repo / ".git").is_dir():
+    subprocess.run(["git", "clone", "https://github.com/vishal6677999-alt/freevideo-t4.git", str(repo)], check=True)
+else:
+    subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"], check=True)
 subprocess.run([
-    sys.executable, "/tmp/freevideo-t4/upload_cache_resume.py",
+    sys.executable, str(repo / "upload_cache_resume.py"),
     "--stage", "/tmp/freevideo-t4-cache-upload",
     "--dataset", "vishal100333/freevideo-t4-model-cache",
 ], check=True)
