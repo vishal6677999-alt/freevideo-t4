@@ -146,7 +146,7 @@ print(f"Uploading {count} files, {total / 1024**3:.1f} GiB")
 kagglehub.dataset_upload("vishal100333/freevideo-t4-model-cache", str(stage))
 ```
 
-The staging directory uses hard links on the same filesystem, so it does not duplicate the model data. The temporary Kagglehub threshold override avoids its automatic large ZIP and uploads the files individually. Kagglehub creates the dataset privately. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. If hard linking or upload fails, leave the session open and inspect the error.
+The staging directory uses hard links on the same filesystem, so it does not duplicate the model data. The temporary Kagglehub threshold override avoids its automatic large ZIP and uploads files individually. In the first Kaggle attempt, this uploaded 194 files before Kaggle's blob API returned HTTP 404; no dataset was created. Treat this path as experimental and do not stop the original session until a complete private dataset is verified. If Kagglehub fails, its uploaded blobs do not make a usable dataset. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. If hard linking or upload fails, leave the session open and inspect the error.
 
 In a **new** Kaggle session, attach the private dataset under **Add Input**, then run the normal clone/update cell. Supply the mounted root to the runner:
 
