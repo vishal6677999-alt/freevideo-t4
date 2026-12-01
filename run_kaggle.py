@@ -37,7 +37,8 @@ def run(command, *, cwd=None, env=None, log_path=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prompt", required=True)
+    parser.add_argument("--prompt", help="Description for video generation")
+    parser.add_argument("--setup-only", action="store_true", help="Install and verify models without generating a video")
     parser.add_argument("--image", type=Path, help="Existing local portrait/hero image for image-to-video")
     parser.add_argument("--seconds", type=float, default=3)
     parser.add_argument("--width", type=int, default=512)
@@ -50,6 +51,8 @@ def main():
                         help="Confirm you have reviewed and accepted the MiniMax H3 model license")
     args = parser.parse_args()
 
+    if not args.setup_only and not args.prompt:
+        parser.error("--prompt is required for generation")
     if args.seconds <= 0 or any(n < 256 or n % 32 for n in (args.width, args.height)):
         parser.error("Seconds must be positive; width/height must be multiples of 32 and at least 256")
     if args.image and (not args.image.is_file() or not args.image.stat().st_size):
@@ -111,6 +114,9 @@ def main():
         print(f"SETUP_SECONDS={time.monotonic() - started:.1f}", flush=True)
     run([str(INSTALL / "envs/unified/bin/python"), str(ROOT / "patch_vdn_conv_t4.py"), str(INSTALL)],
         log_path=OUTPUT / "freevideo_patch.log")
+    if args.setup_only:
+        print(f"INSTALL_READY={INSTALL}", flush=True)
+        return
 
     tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     clip = OUTPUT / f"freevideo_t4_{tag}.mp4"
