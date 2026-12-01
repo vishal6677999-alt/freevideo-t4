@@ -111,6 +111,10 @@ subprocess.run([
 
 A 73-frame 1088×1920 image-to-video clip completed on one T4. Center-crop four pixels on each side for 1080×1920.
 
+## Cache upload status
+
+The Kaggle run submitted all 38 private datasets `vishal100333/freevideo-t4-cache-00` through `-37` using the checkpointed file tokens. Each creation request returned success and the final script exited with code 0. Server-side processing, attachment of all 38 datasets, reconstruction of the model tree, and fresh-session setup timing have **not** yet been verified. Do not treat cache-backed generation as production-ready until a fresh-session run succeeds.
+
 ## Cache models between Kaggle sessions
 
 A Kaggle notebook saves at most 20 GiB of output, too little for this installation's roughly 49 GiB of model files. Save the model directories as a **private Kaggle dataset** (up to 200 GiB) while the successful session is still open. Do not include credentials, `envs/`, or the rest of `/tmp/fvroot`.
