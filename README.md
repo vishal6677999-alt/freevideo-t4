@@ -68,4 +68,30 @@ subprocess.run([
 
 Review the [MiniMax H3 model license](https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE) before passing the acceptance flag. Omit `--image` for text-to-video. `512×672` image-to-video is the tested resolution; `576×1024` is the intended 9:16 test and has not yet been verified on T4. A fresh Kaggle session may need to download approximately 49 GiB of model files again. The one-command runner has been syntax-checked locally; its full Kaggle execution still needs verification.
 
-The observed T4 test generated a 73-frame, 512×672 first-frame video in 12.9 minutes with a completed MP4. Visual identity quality is under review.
+The observed T4 test generated a 73-frame, 512×672 first-frame video in 12.9 minutes with a completed MP4. The uploaded test video was visually reviewed: the portrait identity remains recognizable over the three-second head turn. Full-body motion and 9:16 output are still unverified.
+
+## Fresh Kaggle session: 9:16 identity and motion test
+
+Use GPU T4 x2 with Internet enabled. Upload a **9:16 full-body hero image** into the new notebook, for example `/kaggle/working/riya_full_body.png`. The close-up portrait tested earlier cannot show full-body motion. After reviewing and accepting the [MiniMax H3 model license](https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE), run the following cell with the uploaded image path and your intended motion prompt:
+
+```python
+from pathlib import Path
+import subprocess
+import sys
+
+repo = Path("/tmp/freevideo-t4")
+if not (repo / ".git").exists():
+    subprocess.run(["git", "clone", "https://github.com/vishal6677999-alt/freevideo-t4.git", str(repo)], check=True)
+else:
+    subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"], check=True)
+
+subprocess.run([
+    sys.executable, str(repo / "run_kaggle.py"),
+    "--image", "/kaggle/working/riya_full_body.png",
+    "--prompt", "Photorealistic full-body shot of the woman in the first frame. She takes a few natural steps toward the camera while preserving her facial identity, outfit and lighting. Steady camera, no text.",
+    "--seconds", "3", "--width", "576", "--height", "1024",
+    "--accept-model-license",
+], check=True)
+```
+
+The runner prints `VIDEO_READY=/kaggle/working/...` after verifying the MP4 exists and writes logs beside it. The 576×1024 T4 run is the next experiment, not a proven capacity. On a new Kaggle session, the model download may repeat. The exact same setup can be retried safely within a session because the source bootstrap rebuilds only its managed files and the runner chooses a new output name.
