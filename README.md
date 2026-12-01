@@ -138,6 +138,21 @@ subprocess.run([
 
 The early successful blobs from the failed Kagglehub attempt were not checkpointed, so they are uploaded again once. This script uses Kagglehub internal file-level APIs and has only been syntax-checked; dataset creation and restoration remain unverified. Wait for Kaggle to finish processing and verify the dataset contains `models/` and `prepared/*/int8-convrot/cache/manifest.json` before stopping the session. Keep the notebook private: the checkpoint contains temporary upload tokens.
 
+### If the 1,911-file dataset creation times out
+
+The first full upload checkpointed all 1,911 blob tokens, but Kaggle returned HTTP 504 on `CreateDataset`. Retrying that final request can also stall. Confirm in the signed-in Kaggle **Your Datasets** page whether `freevideo-t4-model-cache` was created before another attempt. If not, use the smaller-archive uploader in the **same** session. This starts a new approximately 49 GiB upload, but avoids both the oversized temporary ZIP and the 1,911-token creation request:
+
+```python
+subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"], check=True)
+subprocess.run([
+    sys.executable, str(repo / "upload_cache_archives.py"),
+    "--stage", "/tmp/freevideo-t4-cache-upload",
+    "--dataset", "vishal100333/freevideo-t4-model-cache",
+], check=True)
+```
+
+It makes one ZIP part at a time, at most 6 GiB, on `/kaggle/working`, uploads it, checkpoints the token, and deletes that temporary part. Rerunning resumes at the next part. This path is syntax-checked but untested in Kaggle. After creation, inspect the attached dataset layout; Kaggle says ZIP contents are extracted, but verify that `models/` and `prepared/` are accessible at the path passed to `--model-cache-root`.
+
 In a **new** Kaggle session, attach the private dataset under **Add Input**, then run the normal clone/update cell. Supply the mounted root to the runner:
 
 ```python
