@@ -29,3 +29,13 @@ The script checks out the exact upstream revision, applies the T4 edits and writ
 ## Status
 
 The installation dry run accepted both cards after patching, but reported `probe-required`, an Ampere classification, and a local Sage2 build. A working end-to-end model generation remains to be demonstrated before this port can replace the video worker. The existing Z-Image character LoRA is for the hero image and cannot be used directly as an H3 LoRA.
+
+## After setup on Tesla T4
+
+If full video generation fails at VDN's BF16 grouped `F.conv2d` with `GET was unable to find an engine`, run the targeted experiment with FreeVideo's installed Python:
+
+```bash
+/tmp/fvroot/envs/unified/bin/python /tmp/freevideo-t4/patch_vdn_conv_t4.py /tmp/fvroot
+```
+
+This checks a small FP16 depthwise convolution and modifies only `vendor/vdn/src/models/linear_attention/branch.py` in that Kaggle installation. It converts that spatial convolution to FP16 on T4 and restores its output dtype. Validate full video output before treating it as a working port.
