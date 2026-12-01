@@ -22,7 +22,7 @@ if not (repo / ".git").exists():
 subprocess.run([sys.executable, str(repo / "freevideo_t4_bootstrap.py")], check=True)
 ```
 
-Because this repository is private, GitHub authentication is required for the clone in Kaggle. Provide a read-only GitHub credential via Kaggle Secrets or mount the script as a private Kaggle dataset. Do not paste a token into a notebook or commit it to this repository.
+This repository is public, so Kaggle can clone it without a GitHub token.
 
 The script checks out the exact upstream revision, applies the T4 edits and writes `/tmp/t4work/FreeVideo/freevideo_engine/int8_t4.py`. Running it again resets the checkout to the pinned revision before applying the edits. Kaggle session files are temporary, so run it at the start of each new session.
 
