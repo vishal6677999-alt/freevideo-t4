@@ -50,6 +50,13 @@ edits = [
     ("probe.py",
      "if backend == 'torch-flash' and not torch.backends.cuda.is_flash_attention_available():",
      "if backend == 'torch-flash' and torch.cuda.get_device_capability()[0] >= 8 and not torch.backends.cuda.is_flash_attention_available():"),
+    ("generate.py",
+     "                    encoder_env = dict(env, PYTHONPATH=str(repo))",
+     "                    encoder_env = dict(env, PYTHONPATH=str(repo))\n"
+     "                    if os.environ.get('FREEVIDEO_T4_ENCODER_GPU_UUID'):\n"
+     "                        encoder_env['CUDA_VISIBLE_DEVICES'] = os.environ['FREEVIDEO_T4_ENCODER_GPU_UUID']\n"
+     "                        print(json.dumps({'event': 'encoder_device_assignment',\n"
+     "                                          'gpu_uuid': encoder_env['CUDA_VISIBLE_DEVICES']}), flush=True)"),
 ]
 
 originals = {}
