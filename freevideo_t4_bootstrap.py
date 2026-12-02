@@ -95,7 +95,44 @@ import torch
 
 GROUP = 256
 _H16 = {}
+_H16_T = {}
 _TEMP_BYTES = 192 << 20
+
+
+def _quantize_into(dest, y, scale):
+    y.div_(scale[:, None]).round_().clamp_(-127., 127.)
+    dest.copy_(y)
+
+
+def _cast_into(dest, out):
+    dest.copy_(out)
+
+
+def verify_buffer_ops():
+    # Exercise rounding boundaries, saturation, and nontrivial row scales in
+    # the installed PyTorch/CUDA build. Revert to the prior ops on mismatch.
+    global _quantize_into, _cast_into
+    def previous_quant(dest, y, scale):
+        dest[:] = torch.round(y / scale[:, None]).clamp_(-127., 127.).to(torch.int8)
+    def previous_cast(dest, out):
+        dest[:] = out.to(dest.dtype)
+    with torch.no_grad():
+        y = torch.arange(-301, 301, device="cuda", dtype=torch.float32).reshape(2, -1) / 2
+        scale = torch.tensor([1., 0.37], device="cuda")
+        a = torch.empty_like(y, dtype=torch.int8)
+        b = torch.empty_like(a)
+        previous_quant(a, y, scale)
+        _quantize_into(b, y.clone(), scale)
+        ok = torch.equal(a, b)
+        for dtype in (torch.float16, torch.bfloat16, torch.float32):
+            a = torch.empty_like(y, dtype=dtype)
+            b = torch.empty_like(a)
+            previous_cast(a, y / scale[:, None])
+            _cast_into(b, y / scale[:, None])
+            ok = ok and torch.equal(a, b)
+    if not ok:
+        _quantize_into, _cast_into = previous_quant, previous_cast
+    print("T4 projection buffers:", "reuse verified" if ok else "using original operations", flush=True)
 
 
 def hadamard16(device):
@@ -113,7 +150,10 @@ def rotate_quantize(value):
     if k % GROUP:
         raise ValueError("ConvRot activations need a multiple of 256 channels")
     h = hadamard16(rows.device)
-    ht = h.t().contiguous()
+    key = str(rows.device)
+    if key not in _H16_T:
+        _H16_T[key] = h.t().contiguous()
+    ht = _H16_T[key]
     quantized = torch.empty((m, k), device=rows.device, dtype=torch.int8)
     scales = torch.empty(m, device=rows.device, dtype=torch.float32)
     step = max(16, _TEMP_BYTES // (k * 4 * 3))
@@ -122,7 +162,8 @@ def rotate_quantize(value):
         y = torch.matmul(ht, torch.matmul(x, h)).reshape(-1, k)
         scale = y.abs().amax(1).clamp_min_(1e-12) / 127.
         scales[a:a + step] = scale
-        quantized[a:a + step] = torch.round(y / scale[:, None]).clamp_(-127., 127.).to(torch.int8)
+        # y is a private FP32 matmul result. Reuse it after calculating scale.
+        _quantize_into(quantized[a:a + step], y, scale)
     return quantized, scales
 
 
@@ -150,7 +191,7 @@ def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.float16):
         out.mul_(scales[a:b, None]).mul_(weight_scale[None, :])
         if bias is not None:
             out.add_(bias[None, :])
-        output[a:b] = out.to(out_dtype)
+        _cast_into(output[a:b], out)
     return output
 '''
 
@@ -162,7 +203,8 @@ source = subprocess.check_output(
 hook = (
     "\n# Experimental T4 fallback for unsupported Triton int8 tl.dot.\n"
     "if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:\n"
-    "    from .int8_t4 import rotate_quantize, matmul\n"
+    "    from .int8_t4 import rotate_quantize, matmul, verify_buffer_ops\n"
+    "    verify_buffer_ops()\n"
 )
 ops.write_text(source + hook, encoding="utf-8")
 for path in [engine / "int8_t4.py", ops]:
