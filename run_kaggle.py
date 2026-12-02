@@ -46,6 +46,8 @@ def main():
     parser.add_argument("--height", type=int, default=672)
     parser.add_argument("--reuse-install", action="store_true",
                         help="Use a completed installation from this same Kaggle session")
+    parser.add_argument("--split-gpus", action="store_true",
+                        help="Encode on the second T4 and generate video on the first T4")
     parser.add_argument("--profile", type=Path,
                         help="Experimental explicit FreeVideo generation profile; use only after reviewing the selected policy")
     parser.add_argument("--model-cache-root", type=Path, action="append",
@@ -139,6 +141,20 @@ def main():
     if args.setup_only:
         print(f"INSTALL_READY={INSTALL}", flush=True)
         return
+
+    if args.split_gpus:
+        if "FREEVIDEO_T4_ENCODER_GPU_UUID" not in (FREEVIDEO / "freevideo_engine/generate.py").read_text(encoding="utf-8"):
+            parser.error("This installation predates GPU splitting; run a fresh setup with the updated repository")
+        device_rows = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=uuid,name", "--format=csv,noheader"], text=True
+        ).splitlines()
+        devices = [row.split(",", 1) for row in device_rows if "," in row]
+        if len(devices) < 2 or any(name.strip() != "Tesla T4" for _, name in devices[:2]):
+            parser.error("--split-gpus requires two visible Tesla T4 GPUs")
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        env["CUDA_VISIBLE_DEVICES"] = devices[0][0].strip()
+        env["FREEVIDEO_T4_ENCODER_GPU_UUID"] = devices[1][0].strip()
+        print("GPU_ASSIGNMENT video=GPU0 text_encoder=GPU1 (sequential stages)", flush=True)
 
     tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     clip = OUTPUT / f"freevideo_t4_{tag}.mp4"
