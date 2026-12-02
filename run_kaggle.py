@@ -130,36 +130,38 @@ def run(command, *, cwd=None, env=None, log_path=None, watch_logs=()):
 
 
 def localize_cache():
-    """Use the mounted encoder and keep the 50 prepared blocks on session-local storage."""
+    """Keep encoder and prepared blocks local; link two verified VAE duplicates to mounted cache."""
     union = Path("/tmp/freevideo-t4-cache-union")
     manifests = list((union / "prepared").glob("*/int8-convrot/cache/manifest.json"))
     if len(manifests) != 1:
         raise RuntimeError("Expected one mounted prepared cache in " + str(union))
-    installed_root = INSTALL / "models/encoder"
-    mounted_root = union / "models/encoder"
-    installed_files = [path for path in installed_root.rglob("*") if path.is_file()]
-    if len(installed_files) != 1:
-        raise RuntimeError(f"Expected one installed encoder checkpoint; found {len(installed_files)}")
-    installed = installed_files[0]
-    mounted = (mounted_root / installed.relative_to(installed_root)).resolve(strict=True)
-    if not mounted.is_relative_to(Path("/kaggle/input")):
-        raise RuntimeError("Encoder source is outside attached Kaggle datasets")
-    if installed.resolve(strict=True) != mounted:
+    for number in (1, 2):
+        relative = Path("vdn/h3-base/vae") / f"diffusion_pytorch_model-{number:05d}-of-00003.safetensors"
+        installed = INSTALL / "models" / relative
+        mounted = (union / "models" / relative).resolve(strict=True)
+        if not mounted.is_relative_to(Path("/kaggle/input")):
+            raise RuntimeError("VAE source is outside attached Kaggle datasets")
+        if installed.resolve(strict=True) == mounted:
+            continue
         if installed.stat().st_size != mounted.stat().st_size:
-            raise RuntimeError("Mounted encoder and installed encoder have different sizes")
-        print("Comparing installed and mounted encoder bytes (14.61 GiB)", flush=True)
+            raise RuntimeError("Mounted VAE and installed VAE have different sizes: " + str(relative))
+        print("Comparing installed and mounted VAE:", relative, flush=True)
         with installed.open("rb") as left, mounted.open("rb") as right:
             while True:
                 a, b = left.read(8 * 2**20), right.read(8 * 2**20)
                 if a != b:
-                    raise RuntimeError("Mounted encoder differs; installed copy retained")
+                    raise RuntimeError("Mounted VAE differs; installed copy retained: " + str(relative))
                 if not a:
                     break
         temporary = installed.with_name(installed.name + ".mounted-link")
         temporary.unlink(missing_ok=True)
         temporary.symlink_to(mounted)
         os.replace(temporary, installed)
-    print("ENCODER_LINK_READY", flush=True)
+        print("VAE_MOUNT_LINK_READY=", relative, flush=True)
+    installed_encoder = list((INSTALL / "models/encoder").rglob("*.safetensors"))
+    if len(installed_encoder) != 1 or installed_encoder[0].is_symlink():
+        raise RuntimeError("Text encoder must remain a local regular file")
+    print("LOCAL_ENCODER_READY", flush=True)
 
     blocks = sorted((manifests[0].parent / "blocks").glob("*.safetensors"))
     if len(blocks) != 50:
@@ -352,4 +354,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
