@@ -353,7 +353,8 @@ def main():
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         env["CUDA_VISIBLE_DEVICES"] = devices[0][0].strip()
         env["FREEVIDEO_T4_ENCODER_GPU_UUID"] = devices[1][0].strip()
-        print("GPU_ASSIGNMENT video=GPU0 text_encoder=GPU1 (sequential stages)", flush=True)
+        print("GPU_ASSIGNMENT video_primary=GPU0 encoder_primary=GPU1; per-shape trial logs report actual dual use",
+              flush=True)
 
     if args.no_host_pin:
         if "FREEVIDEO_T4_DISABLE_HOST_PIN" not in (FREEVIDEO / "freevideo_engine/generate.py").read_text(encoding="utf-8"):
