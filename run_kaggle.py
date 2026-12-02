@@ -4,6 +4,7 @@ The model license must be accepted explicitly by the person running this script.
 The image and all generated files remain in the Kaggle session.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
@@ -174,10 +175,10 @@ def localize_cache():
         ["du", "-s", "-B1", str(INSTALL), str(local_dir)], text=True).splitlines())
     if used + remaining > 52 * 2**30:
         raise RuntimeError("Localizing all blocks would exceed the 52 GiB session safety budget")
-    for link in blocks:
+    def stage(link):
         local = local_dir / link.name
         if link.resolve() == local:
-            continue
+            return
         source = link.resolve(strict=True)
         if not link.is_symlink() or not source.is_relative_to(Path("/kaggle/input")):
             raise RuntimeError("Unexpected prepared block source: " + str(link))
@@ -192,9 +193,13 @@ def localize_cache():
         new_link.symlink_to(local)
         os.replace(new_link, link)
         print("Staged:", link.name, flush=True)
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(stage, blocks))
     if not all(link.resolve() == local_dir / link.name for link in blocks):
         raise RuntimeError("A prepared block was not localized")
     print("LOCAL_BLOCKS_READY=50", flush=True)
+    print(f"BLOCK_STAGE_SECONDS={time.monotonic() - started:.1f}", flush=True)
 
 
 def main():
