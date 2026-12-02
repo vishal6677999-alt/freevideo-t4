@@ -46,6 +46,8 @@ def main():
     parser.add_argument("--height", type=int, default=672)
     parser.add_argument("--reuse-install", action="store_true",
                         help="Use a completed installation from this same Kaggle session")
+    parser.add_argument("--profile", type=Path,
+                        help="Experimental explicit FreeVideo generation profile; use only after reviewing the selected policy")
     parser.add_argument("--model-cache-root", type=Path, action="append",
                         help="Attached Kaggle model cache root; repeat for a cache split across datasets")
     parser.add_argument("--accept-model-license", action="store_true", required=True,
@@ -145,6 +147,10 @@ def main():
     command = ["bash", "./freevideo", "generate", "--prompt-file", str(prompt_file),
                "--out", str(clip), "--seconds", str(args.seconds),
                "--width", str(args.width), "--height", str(args.height)]
+    if args.profile:
+        if not args.profile.is_file():
+            parser.error("Generation profile missing: " + str(args.profile))
+        command += ["--profile", str(args.profile.resolve())]
     if args.image:
         media_file = OUTPUT / f"freevideo_t4_{tag}.media.json"
         media_file.write_text(json.dumps({"version": 1, "first": str(args.image.resolve())}), encoding="utf-8")
