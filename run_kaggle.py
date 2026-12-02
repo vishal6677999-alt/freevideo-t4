@@ -36,6 +36,72 @@ def run(command, *, cwd=None, env=None, log_path=None):
         raise RuntimeError(f"Command exited {result}; log: {log_path or 'shown above'}")
 
 
+def localize_cache():
+    """Use the mounted encoder and keep the 50 prepared blocks on session-local storage."""
+    union = Path("/tmp/freevideo-t4-cache-union")
+    manifests = list((union / "prepared").glob("*/int8-convrot/cache/manifest.json"))
+    if len(manifests) != 1:
+        raise RuntimeError("Expected one mounted prepared cache in " + str(union))
+    installed_root = INSTALL / "models/encoder"
+    mounted_root = union / "models/encoder"
+    installed_files = [path for path in installed_root.rglob("*") if path.is_file()]
+    if len(installed_files) != 1:
+        raise RuntimeError(f"Expected one installed encoder checkpoint; found {len(installed_files)}")
+    installed = installed_files[0]
+    mounted = (mounted_root / installed.relative_to(installed_root)).resolve(strict=True)
+    if not mounted.is_relative_to(Path("/kaggle/input")):
+        raise RuntimeError("Encoder source is outside attached Kaggle datasets")
+    if installed.resolve(strict=True) != mounted:
+        if installed.stat().st_size != mounted.stat().st_size:
+            raise RuntimeError("Mounted encoder and installed encoder have different sizes")
+        print("Comparing installed and mounted encoder bytes (14.61 GiB)", flush=True)
+        with installed.open("rb") as left, mounted.open("rb") as right:
+            while True:
+                a, b = left.read(8 * 2**20), right.read(8 * 2**20)
+                if a != b:
+                    raise RuntimeError("Mounted encoder differs; installed copy retained")
+                if not a:
+                    break
+        temporary = installed.with_name(installed.name + ".mounted-link")
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(mounted)
+        os.replace(temporary, installed)
+    print("ENCODER_LINK_READY", flush=True)
+
+    blocks = sorted((manifests[0].parent / "blocks").glob("*.safetensors"))
+    if len(blocks) != 50:
+        raise RuntimeError(f"Expected 50 prepared blocks; found {len(blocks)}")
+    local_dir = Path("/tmp/freevideo-t4-local-blocks")
+    local_dir.mkdir(exist_ok=True)
+    remaining = sum(link.stat().st_size for link in blocks
+                    if link.resolve() != local_dir / link.name)
+    used = sum(int(line.split()[0]) for line in subprocess.check_output(
+        ["du", "-s", "-B1", str(INSTALL), str(local_dir)], text=True).splitlines())
+    if used + remaining > 52 * 2**30:
+        raise RuntimeError("Localizing all blocks would exceed the 52 GiB session safety budget")
+    for link in blocks:
+        local = local_dir / link.name
+        if link.resolve() == local:
+            continue
+        source = link.resolve(strict=True)
+        if not link.is_symlink() or not source.is_relative_to(Path("/kaggle/input")):
+            raise RuntimeError("Unexpected prepared block source: " + str(link))
+        temporary = local.with_suffix(".copying")
+        temporary.unlink(missing_ok=True)
+        shutil.copy2(source, temporary)
+        if temporary.stat().st_size != source.stat().st_size:
+            raise RuntimeError("Incomplete local block copy: " + link.name)
+        os.replace(temporary, local)
+        new_link = link.with_name(link.name + ".new")
+        new_link.unlink(missing_ok=True)
+        new_link.symlink_to(local)
+        os.replace(new_link, link)
+        print("Staged:", link.name, flush=True)
+    if not all(link.resolve() == local_dir / link.name for link in blocks):
+        raise RuntimeError("A prepared block was not localized")
+    print("LOCAL_BLOCKS_READY=50", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prompt", help="Description for video generation")
@@ -48,6 +114,10 @@ def main():
                         help="Use a completed installation from this same Kaggle session")
     parser.add_argument("--split-gpus", action="store_true",
                         help="Encode on the second T4 and generate video on the first T4")
+    parser.add_argument("--localize-cache", action="store_true",
+                        help="Link the identical mounted encoder and stage prepared blocks on local disk")
+    parser.add_argument("--no-host-pin", action="store_true",
+                        help="Disable optional host weight pinning on this T4 experiment")
     parser.add_argument("--profile", type=Path,
                         help="Experimental explicit FreeVideo generation profile; use only after reviewing the selected policy")
     parser.add_argument("--model-cache-root", type=Path, action="append",
@@ -138,6 +208,8 @@ def main():
         print(f"SETUP_SECONDS={time.monotonic() - started:.1f}", flush=True)
     run([str(INSTALL / "envs/unified/bin/python"), str(ROOT / "patch_vdn_conv_t4.py"), str(INSTALL)],
         log_path=OUTPUT / "freevideo_patch.log")
+    if args.localize_cache:
+        localize_cache()
     if args.setup_only:
         print(f"INSTALL_READY={INSTALL}", flush=True)
         return
@@ -155,6 +227,12 @@ def main():
         env["CUDA_VISIBLE_DEVICES"] = devices[0][0].strip()
         env["FREEVIDEO_T4_ENCODER_GPU_UUID"] = devices[1][0].strip()
         print("GPU_ASSIGNMENT video=GPU0 text_encoder=GPU1 (sequential stages)", flush=True)
+
+    if args.no_host_pin:
+        if "FREEVIDEO_T4_DISABLE_HOST_PIN" not in (FREEVIDEO / "freevideo_engine/generate.py").read_text(encoding="utf-8"):
+            parser.error("This installation predates --no-host-pin; run a fresh setup with the updated repository")
+        env["FREEVIDEO_T4_DISABLE_HOST_PIN"] = "1"
+        print("HOST_PIN_DISABLED", flush=True)
 
     tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     clip = OUTPUT / f"freevideo_t4_{tag}.mp4"
