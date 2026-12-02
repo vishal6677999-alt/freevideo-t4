@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -21,17 +22,109 @@ INSTALL = Path("/tmp/fvroot")
 OUTPUT = Path("/kaggle/working")
 
 
-def run(command, *, cwd=None, env=None, log_path=None):
+HEARTBEAT_SECONDS = 30
+
+
+def _worker_status():
+    try:
+        output = subprocess.check_output(["ps", "-eo", "pid=,pcpu=,rss=,args="],
+                                         text=True, timeout=5)
+        workers = []
+        for line in output.splitlines():
+            if ("freevideo_engine.encode_worker" not in line
+                    and "freevideo_engine.worker" not in line):
+                continue
+            pid, cpu, rss, _ = line.split(None, 3)
+            workers.append(dict(pid=int(pid), cpu_percent=float(cpu),
+                                ram_mib=round(int(rss) / 1024)))
+        return workers
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def _gpu_status():
+    try:
+        output = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used",
+             "--format=csv,noheader,nounits"], text=True, timeout=5)
+        return [line.strip() for line in output.splitlines()]
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def run(command, *, cwd=None, env=None, log_path=None, watch_logs=()):
     print("Running:", " ".join(map(str, command)), flush=True)
     with (log_path.open("w", encoding="utf-8") if log_path else open(os.devnull, "w")) as log:
         process = subprocess.Popen(command, cwd=cwd, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, bufsize=1)
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            if log_path:
-                log.write(line)
-        result = process.wait()
+        started = time.monotonic()
+        stop = threading.Event()
+        state = dict(stage="starting", last_change=started)
+        positions = {}
+
+        def tail_logs():
+            for label, path in watch_logs:
+                try:
+                    identity = path.stat()
+                    previous_inode, offset = positions.get(path, (None, 0))
+                    if previous_inode != identity.st_ino or identity.st_size < offset:
+                        offset = 0
+                    with path.open("r", encoding="utf-8", errors="replace") as stream:
+                        stream.seek(offset)
+                        lines = stream.readlines()
+                        positions[path] = (identity.st_ino, stream.tell())
+                    for line in lines:
+                        value = line.rstrip()
+                        if not value:
+                            continue
+                        print(f"[{label}] {value}", flush=True)
+                        try:
+                            event = json.loads(value)
+                            state["stage"] = f"{label}:{event.get('stage') or event.get('phase') or event.get('event')}"
+                        except (ValueError, AttributeError):
+                            state["stage"] = label
+                        state["last_change"] = time.monotonic()
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    print(f"[log_watch] {label}: {error}", flush=True)
+
+        def watch():
+            next_heartbeat = started + HEARTBEAT_SECONDS
+            while True:
+                tail_logs()
+                now = time.monotonic()
+                if now >= next_heartbeat:
+                    print(json.dumps(dict(
+                        event="notebook_heartbeat", elapsed_seconds=round(now - started),
+                        seconds_since_log=round(now - state["last_change"]),
+                        last_stage=state["stage"], process_alive=process.poll() is None,
+                        workers=_worker_status(), gpu=_gpu_status(),
+                        note="Alive does not prove progress; check the stage and time since last log."
+                    )), flush=True)
+                    next_heartbeat = now + HEARTBEAT_SECONDS
+                if stop.wait(2):
+                    tail_logs()
+                    return
+
+        watcher = threading.Thread(target=watch, name="notebook-log-watch", daemon=True)
+        watcher.start()
+        try:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if log_path:
+                    log.write(line)
+                try:
+                    event = json.loads(line)
+                    state["stage"] = event.get("stage") or event.get("phase") or event.get("event", "parent_output")
+                except (ValueError, AttributeError):
+                    state["stage"] = "parent_output"
+                state["last_change"] = time.monotonic()
+            result = process.wait()
+        finally:
+            stop.set()
+            watcher.join(timeout=5)
     if result:
         raise RuntimeError(f"Command exited {result}; log: {log_path or 'shown above'}")
 
@@ -249,7 +342,9 @@ def main():
         media_file = OUTPUT / f"freevideo_t4_{tag}.media.json"
         media_file.write_text(json.dumps({"version": 1, "first": str(args.image.resolve())}), encoding="utf-8")
         command += ["--media", str(media_file), "--task", "i2va"]
-    run(command, cwd=FREEVIDEO, env=env, log_path=OUTPUT / f"freevideo_t4_{tag}.run.log")
+    run(command, cwd=FREEVIDEO, env=env, log_path=OUTPUT / f"freevideo_t4_{tag}.run.log",
+        watch_logs=[("encoder", clip.with_suffix(".encoding.log")),
+                    ("video", clip.with_suffix(".engine.log"))])
     if not clip.is_file() or not clip.stat().st_size:
         raise RuntimeError("Generation returned success without a nonempty MP4")
     print(f"VIDEO_READY={clip}", flush=True)
