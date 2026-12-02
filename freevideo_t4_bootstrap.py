@@ -41,15 +41,24 @@ edits = [
      "                    selected_env['CUDA_VISIBLE_DEVICES'] = env['CUDA_VISIBLE_DEVICES'] + ',' + helper\n"
      "                    selected_env['FREEVIDEO_T4_TRY_REFINE'] = '1'\n"
      "                if continuation is not None:\n                    from .continuation import ADALN_TASK"),
+    ("worker.py", "def generate(request, resident=None):",
+     "def generate(request, resident=None):\n"
+     "    if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and torch.cuda.device_count() == 2:\n"
+     "        from . import int8_ops, t4_refine\n"
+     "        int8_ops.matmul = t4_refine.matmul\n"
+     "        t4_refine._choices.clear()"),
     ("worker.py", "                        metrics['sample_stage'] = 'refine'",
      "                        metrics['sample_stage'] = 'refine'\n"
      "                        if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and torch.cuda.device_count() == 2:\n"
-     "                            from . import int8_ops, t4_refine\n"
-     "                            int8_ops.matmul = t4_refine.matmul"),
-    ("worker.py", "                        sampled = refined(second)",
-     "                        sampled = refined(second)\n"
-     "                        if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and torch.cuda.device_count() == 2:\n"
-     "                            int8_ops.matmul = t4_refine.single"),
+     "                            t4_refine._choices.clear()"),
+    ("encode_worker.py", "    torch.set_num_threads(8)\n    torch.set_grad_enabled(False)",
+     "    torch.set_num_threads(8)\n    torch.set_grad_enabled(False)\n"
+     "    if os.environ.get('FREEVIDEO_T4_TRY_ENCODER') == '1':\n"
+     "        from .t4_linear import install\n        install('encoder')"),
+    ("decode.py", "    from .continuation import validate_hide_tail\n",
+     "    import os\n    if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1':\n"
+     "        from .t4_linear import install\n        install('decoder')\n"
+     "    from .continuation import validate_hide_tail\n"),
     ("hardware.py", "if (8, 0) <= self.capability < (8, 9):", "if (7, 5) <= self.capability < (8, 9):"),
     ("hardware.py", "admitted = known and capability >= (8, 0)", "admitted = known and capability >= (7, 5)"),
     ("hardware.py", "minimum_capability=[8, 0]", "minimum_capability=[7, 5]"),
@@ -91,6 +100,9 @@ edits = [
      "                    encoder_env = dict(env, PYTHONPATH=str(repo))\n"
      "                    if os.environ.get('FREEVIDEO_T4_ENCODER_GPU_UUID'):\n"
      "                        encoder_env['CUDA_VISIBLE_DEVICES'] = os.environ['FREEVIDEO_T4_ENCODER_GPU_UUID']\n"
+     "                        if os.environ.get('FREEVIDEO_T4_DUAL_REFINE', '1') != '0':\n"
+     "                            encoder_env['CUDA_VISIBLE_DEVICES'] += ',' + env['CUDA_VISIBLE_DEVICES']\n"
+     "                            encoder_env['FREEVIDEO_T4_TRY_ENCODER'] = '1'\n"
      "                        print(json.dumps({'event': 'encoder_device_assignment',\n"
      "                                          'gpu_uuid': encoder_env['CUDA_VISIBLE_DEVICES']}), flush=True)"),
 ]
@@ -218,6 +230,7 @@ def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.float16):
 
 (engine / "int8_t4.py").write_text(fallback, encoding="utf-8")
 (engine / "t4_refine.py").write_bytes(Path(__file__).with_name("t4_refine.py").read_bytes())
+(engine / "t4_linear.py").write_bytes(Path(__file__).with_name("t4_linear.py").read_bytes())
 ops = engine / "int8_ops.py"
 source = subprocess.check_output(
     ["git", "-C", str(ROOT), "show", f"{REVISION}:freevideo_engine/int8_ops.py"]
