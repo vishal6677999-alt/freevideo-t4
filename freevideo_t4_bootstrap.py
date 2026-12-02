@@ -51,6 +51,16 @@ edits = [
      "if backend == 'torch-flash' and not torch.backends.cuda.is_flash_attention_available():",
      "if backend == 'torch-flash' and torch.cuda.get_device_capability()[0] >= 8 and not torch.backends.cuda.is_flash_attention_available():"),
     ("generate.py",
+     "    profile['engine']['steps'] = base_steps",
+     "    profile['engine']['steps'] = base_steps\n"
+     "    if os.environ.get('FREEVIDEO_T4_DISABLE_HOST_PIN') == '1':\n"
+     "        profile['engine']['pin_host_gb'] = 0\n"
+     "        profile['engine']['pin_host_weights'] = False\n"
+     "        if 'engine' in profile.get('policy', {}):\n"
+     "            profile['policy']['engine']['pin_host_gb'] = 0\n"
+     "            profile['policy']['engine']['pin_host_weights'] = False\n"
+     "        print(json.dumps({'event': 't4_host_pin_disabled'}), flush=True)"),
+    ("generate.py",
      "                    encoder_env = dict(env, PYTHONPATH=str(repo))",
      "                    encoder_env = dict(env, PYTHONPATH=str(repo))\n"
      "                    if os.environ.get('FREEVIDEO_T4_ENCODER_GPU_UUID'):\n"
