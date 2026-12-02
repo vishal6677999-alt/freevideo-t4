@@ -61,6 +61,11 @@ edits = [
      "            profile['policy']['engine']['pin_host_weights'] = False\n"
      "        print(json.dumps({'event': 't4_host_pin_disabled'}), flush=True)"),
     ("generate.py",
+     "                request.update(engine_options=selected['engine'], decoder_options=selected['decoder'],",
+     "                if os.environ.get('FREEVIDEO_T4_DISABLE_HOST_PIN') == '1':\n"
+     "                    selected['engine'] = dict(selected['engine'], pin_host_gb=0, pin_host_weights=False)\n"
+     "                request.update(engine_options=selected['engine'], decoder_options=selected['decoder'],"),
+    ("generate.py",
      "                    encoder_env = dict(env, PYTHONPATH=str(repo))",
      "                    encoder_env = dict(env, PYTHONPATH=str(repo))\n"
      "                    if os.environ.get('FREEVIDEO_T4_ENCODER_GPU_UUID'):\n"
