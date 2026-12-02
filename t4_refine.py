@@ -80,3 +80,74 @@ def matmul(pair, weight, weight_scale, bias=None, out_dtype=torch.float16):
     if "baseline" in locals():
         return baseline
     return single(*args)
+
+
+def benchmark_ffn(block):
+    """Benchmark a complete feed-forward module, leaving the live output in place."""
+    from .int8_ops import Int8Linear
+
+    names = {"ff", "ffn", "feed_forward", "feedforward", "mlp",
+             "video_ff", "video_ffn", "video_mlp"}
+    children = dict(block.named_children())
+    for name, module in children.items():
+        if name.lower() in names and sum(isinstance(m, Int8Linear) for m in module.modules()) >= 2:
+            break
+    else:
+        print(json.dumps(dict(event="t4_ffn_benchmark", status="no_candidate",
+                              children=list(children))), flush=True)
+        return ()
+
+    started = None
+
+    def before(layer, args, kwargs):
+        nonlocal started
+        if (len(args) == 1 and not kwargs and isinstance(args[0], torch.Tensor)
+                and args[0].device == torch.device("cuda:0")):
+            torch.cuda.synchronize(0)
+            started = time.perf_counter()
+
+    def after(layer, args, kwargs, baseline):
+        for hook in hooks:
+            hook.remove()
+        if started is None or not isinstance(baseline, torch.Tensor):
+            print(json.dumps(dict(event="t4_ffn_benchmark", status="unsupported_forward",
+                                  module=name)), flush=True)
+            return
+        torch.cuda.synchronize(0)
+        primary_ms = (time.perf_counter() - started) * 1000
+        cache = Int8Linear._last.copy()
+        try:
+            state = dict(layer.named_parameters()) | dict(layer.named_buffers())
+            if any(value.device != args[0].device for value in state.values()):
+                raise ValueError("Feed-forward weights are not all resident on GPU 0")
+            weight_bytes = sum(value.nbytes for value in state.values())
+            if torch.cuda.mem_get_info(1)[0] < weight_bytes + (1 << 30):
+                raise ValueError("Insufficient GPU 1 memory for the trial")
+            tick = time.perf_counter()
+            remote_state = {key: value.to("cuda:1") for key, value in state.items()}
+            torch.cuda.synchronize(1)
+            weight_ms = (time.perf_counter() - tick) * 1000
+
+            def remote_forward():
+                Int8Linear._last.clear()
+                value = args[0].to("cuda:1")
+                output = torch.func.functional_call(layer, remote_state, (value,))
+                return output.to(baseline.device)
+
+            with torch.cuda.device(1):
+                remote_forward()
+                result, remote_seconds = timed(remote_forward, ())
+            print(json.dumps(dict(event="t4_ffn_benchmark", status="measured", module=name,
+                                  equal=torch.equal(baseline, result), primary_ms=round(primary_ms, 2),
+                                  remote_resident_ms=round(remote_seconds * 1000, 2),
+                                  weight_copy_ms=round(weight_ms, 2), weight_bytes=weight_bytes)), flush=True)
+        except Exception as error:
+            print(json.dumps(dict(event="t4_ffn_benchmark", status="skipped",
+                                  module=name, reason=str(error)[:200])), flush=True)
+        finally:
+            Int8Linear._last.clear()
+            Int8Linear._last.update(cache)
+
+    hooks = (module.register_forward_pre_hook(before, with_kwargs=True),
+             module.register_forward_hook(after, with_kwargs=True))
+    return hooks

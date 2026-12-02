@@ -60,6 +60,14 @@ edits = [
      """                    if self.offset and not self.completed:
                         if index == 11:
                             finish_profile()
+                        elif index == 12:
+                            import os
+                            if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and os.environ.get('FREEVIDEO_T4_BENCHMARK_FFN', '1') == '1':
+                                try:
+                                    from .t4_refine import benchmark_ffn
+                                    handles.extend(benchmark_ffn(module))
+                                except Exception as exc:
+                                    print('T4 feed-forward benchmark unavailable:', str(exc)[:180], flush=True)
                         elif index == 10:
                             import os
                             if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and os.environ.get('FREEVIDEO_T4_PROFILE_BLOCK', '1') == '1':
