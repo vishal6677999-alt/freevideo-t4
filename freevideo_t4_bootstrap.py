@@ -18,7 +18,12 @@ def run(*args):
 
 if not (ROOT / ".git").exists():
     ROOT.parent.mkdir(parents=True, exist_ok=True)
-    run("git", "clone", "--no-checkout", UPSTREAM, str(ROOT))
+    run("git", "init", str(ROOT))
+    run("git", "-C", str(ROOT), "remote", "add", "origin", UPSTREAM)
+
+if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", REVISION + "^{commit}"],
+                  stderr=subprocess.DEVNULL).returncode:
+    run("git", "-C", str(ROOT), "fetch", "--no-tags", "--depth=1", "origin", REVISION)
 
 run("git", "-C", str(ROOT), "checkout", "--detach", REVISION)
 actual = subprocess.check_output(
@@ -29,6 +34,22 @@ if actual != REVISION:
 
 engine = ROOT / "freevideo_engine"
 edits = [
+    ("generate.py",
+     "                if continuation is not None:\n                    from .continuation import ADALN_TASK",
+     "                helper = os.environ.get('FREEVIDEO_T4_ENCODER_GPU_UUID')\n"
+     "                if helper and os.environ.get('FREEVIDEO_T4_DUAL_REFINE', '1') != '0':\n"
+     "                    selected_env['CUDA_VISIBLE_DEVICES'] = env['CUDA_VISIBLE_DEVICES'] + ',' + helper\n"
+     "                    selected_env['FREEVIDEO_T4_TRY_REFINE'] = '1'\n"
+     "                if continuation is not None:\n                    from .continuation import ADALN_TASK"),
+    ("worker.py", "                        metrics['sample_stage'] = 'refine'",
+     "                        metrics['sample_stage'] = 'refine'\n"
+     "                        if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and torch.cuda.device_count() == 2:\n"
+     "                            from . import int8_ops, t4_refine\n"
+     "                            int8_ops.matmul = t4_refine.matmul"),
+    ("worker.py", "                        sampled = refined(second)",
+     "                        sampled = refined(second)\n"
+     "                        if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and torch.cuda.device_count() == 2:\n"
+     "                            int8_ops.matmul = t4_refine.single"),
     ("hardware.py", "if (8, 0) <= self.capability < (8, 9):", "if (7, 5) <= self.capability < (8, 9):"),
     ("hardware.py", "admitted = known and capability >= (8, 0)", "admitted = known and capability >= (7, 5)"),
     ("hardware.py", "minimum_capability=[8, 0]", "minimum_capability=[7, 5]"),
@@ -196,6 +217,7 @@ def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.float16):
 '''
 
 (engine / "int8_t4.py").write_text(fallback, encoding="utf-8")
+(engine / "t4_refine.py").write_bytes(Path(__file__).with_name("t4_refine.py").read_bytes())
 ops = engine / "int8_ops.py"
 source = subprocess.check_output(
     ["git", "-C", str(ROOT), "show", f"{REVISION}:freevideo_engine/int8_ops.py"]
