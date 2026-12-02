@@ -34,6 +34,55 @@ if actual != REVISION:
 
 engine = ROOT / "freevideo_engine"
 edits = [
+    ("sampling_progress.py",
+     '        handles = []\n        try:\n            for index, block in enumerate(blocks, 1):',
+     """        handles = []
+        profile = None
+        def finish_profile():
+            nonlocal profile
+            if profile is None:
+                return
+            current, profile = profile, None
+            try:
+                import torch, json
+                torch.cuda.synchronize()
+                current.stop()
+                rows = sorted(current.key_averages(), key=lambda e: e.self_device_time_total, reverse=True)
+                top = [dict(op=e.key, self_gpu_ms=round(e.self_device_time_total / 1000, 2), calls=e.count)
+                       for e in rows if e.self_device_time_total > 0][:12]
+                print(json.dumps(dict(event='t4_refine_block_profile', block=10, top=top)), flush=True)
+            except Exception as exc:
+                print('T4 block profile unavailable:', str(exc)[:180], flush=True)
+        try:
+            for index, block in enumerate(blocks, 1):"""),
+    ("sampling_progress.py",
+     '                    self.layer(index)',
+     """                    if self.offset and not self.completed:
+                        if index == 11:
+                            finish_profile()
+                        elif index == 10:
+                            import os
+                            if os.environ.get('FREEVIDEO_T4_TRY_REFINE') == '1' and os.environ.get('FREEVIDEO_T4_PROFILE_BLOCK', '1') == '1':
+                                try:
+                                    import torch
+                                    activities = torch.profiler.ProfilerActivity
+                                    if activities.CUDA in torch.profiler.supported_activities():
+                                        torch.cuda.synchronize()
+                                        candidate = torch.profiler.profile(activities=[activities.CPU, activities.CUDA])
+                                        candidate.start()
+                                        profile = candidate
+                                except Exception as exc:
+                                    print('T4 block profiler could not start:', str(exc)[:180], flush=True)
+                    self.layer(index)"""),
+    ("sampling_progress.py",
+     '                def entered(module, inputs, index=index):',
+     """                def entered(module, inputs, index=index):
+                    nonlocal profile"""),
+    ("sampling_progress.py",
+     '            for handle in handles:\n                handle.remove()',
+     """            finish_profile()
+            for handle in handles:
+                handle.remove()"""),
     ("generate.py",
      "                if continuation is not None:\n                    from .continuation import ADALN_TASK",
      "                helper = os.environ.get('FREEVIDEO_T4_ENCODER_GPU_UUID')\n"
