@@ -231,3 +231,9 @@ subprocess.run([
 ```
 
 The runner invokes the upstream installer with its existing `--cache` and `--reuse-models` options, so it verifies imported files and downloads only missing weights. The prepared INT8 transformer is read from the attached dataset; other model files may be copied into the writable installation because Kaggle inputs are read-only. It also uses `--no-launch` to skip the unused ComfyUI server, and prints `SETUP_SECONDS` after setup. Fresh-session behavior and actual time savings need a Kaggle test before relying on this path for the bot.
+
+## Two-T4 stage assignment (experimental)
+
+After a fresh setup with this repository's updated bootstrap, pass `--split-gpus` to `run_kaggle.py` for generation on a Kaggle T4 x2 session. The runner checks that both visible cards are Tesla T4s, binds the controller and video worker to GPU 0, and binds the separate native text-encoder worker to GPU 1. It prints `GPU_ASSIGNMENT video=GPU0 text_encoder=GPU1 (sequential stages)`, and the encoder prints an `encoder_device_assignment` event. An existing installation prepared before this update needs a fresh setup; `--reuse-install --split-gpus` fails clearly if the patch is missing.
+
+These stages are sequential: video generation requires completed text conditioning. This is device assignment, not model parallelism or a promise of higher throughput. Reading the 14.61 GiB encoder from an attached Kaggle dataset can leave both GPUs idle while loading. The split has passed Python syntax and CLI help checks locally, but has not yet been run end to end in Kaggle. The 30-second test is still unverified.
