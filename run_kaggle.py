@@ -4,6 +4,7 @@ The model license must be accepted explicitly by the person running this script.
 The image and all generated files remain in the Kaggle session.
 """
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -128,6 +129,30 @@ def run(command, *, cwd=None, env=None, log_path=None, watch_logs=()):
             watcher.join(timeout=5)
     if result:
         raise RuntimeError(f"Command exited {result}; log: {log_path or 'shown above'}")
+
+
+def mount_decoder_shards(model_library):
+    """Use the two large, immutable Kaggle VAE shards from the start of setup."""
+    manifest = json.loads((FREEVIDEO / "freevideo_engine/model_files.json").read_text())
+    by_name = {row["file"]: row for row in manifest if row["repo"] == "OpenVDN/vdn-minimax-h3"}
+    for number in (1, 2):
+        name = f"h3-base/vae/diffusion_pytorch_model-{number:05d}-of-00003.safetensors"
+        dest = INSTALL / "models/vdn" / name
+        if dest.exists() or dest.is_symlink():
+            continue  # Existing installations keep the original verification path.
+        source = (model_library / "vdn" / name).resolve(strict=True)
+        if not source.is_relative_to(Path("/kaggle/input")):
+            raise RuntimeError(f"Decoder shard outside attached datasets: {name}")
+        row = by_name[name]
+        if source.stat().st_size != row["bytes"]:
+            raise RuntimeError(f"Decoder shard size mismatch: {name}")
+        with source.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != row["sha256"]:
+            raise RuntimeError(f"Decoder shard checksum mismatch: {name}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.symlink_to(source)
+        print(f"MOUNTED_DECODER_BYTES={row['bytes']} {name}", flush=True)
 
 
 def localize_cache():
@@ -282,6 +307,8 @@ def main():
             if not model_library.is_dir() or len(candidates) != 1:
                 parser.error("Cache must contain models/ and exactly one "
                              "prepared/*/int8-convrot/cache/manifest.json: " + str(cache_root))
+            if args.localize_cache:
+                mount_decoder_shards(model_library)
             # FreeVideo validates AdaLN assets using Path.resolve() and requires
             # them to stay inside the prepared cache. Dataset symlinks resolve
             # outside the union, so materialize only the tables in its manifest.
