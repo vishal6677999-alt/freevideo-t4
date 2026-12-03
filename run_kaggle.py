@@ -232,6 +232,8 @@ def main():
     parser.add_argument("--prompt", help="Description for video generation")
     parser.add_argument("--setup-only", action="store_true", help="Install and verify models without generating a video")
     parser.add_argument("--image", type=Path, help="Existing local portrait/hero image for image-to-video")
+    parser.add_argument("--lora", type=Path, help="MiniMax H3 character LoRA safetensors for the video model")
+    parser.add_argument("--lora-strength", type=float, default=1.0, help="H3 character LoRA strength")
     parser.add_argument("--seconds", type=float, default=3)
     parser.add_argument("--width", type=int, default=512)
     parser.add_argument("--height", type=int, default=672)
@@ -257,6 +259,10 @@ def main():
         parser.error("Seconds must be positive; width/height must be multiples of 32 and at least 256")
     if args.image and (not args.image.is_file() or not args.image.stat().st_size):
         parser.error(f"Input image is missing or empty: {args.image}")
+    if args.lora and (args.lora.suffix.lower() != ".safetensors" or not args.lora.is_file() or not args.lora.stat().st_size):
+        parser.error("--lora needs a nonempty MiniMax H3 .safetensors file")
+    if not -2 <= args.lora_strength <= 2:
+        parser.error("--lora-strength must be between -2 and 2")
     if not args.accept_model_license:
         parser.error("Read the MiniMax H3 license, then pass --accept-model-license")
     if args.reuse_install and args.model_cache_root:
@@ -373,10 +379,18 @@ def main():
         if not args.profile.is_file():
             parser.error("Generation profile missing: " + str(args.profile))
         command += ["--profile", str(args.profile.resolve())]
-    if args.image:
+    if args.image or args.lora:
         media_file = OUTPUT / f"freevideo_t4_{tag}.media.json"
-        media_file.write_text(json.dumps({"version": 1, "first": str(args.image.resolve())}), encoding="utf-8")
-        command += ["--media", str(media_file), "--task", "i2va"]
+        media = {"version": 1}
+        if args.image:
+            media["first"] = str(args.image.resolve())
+        if args.lora:
+            media["loras"] = [{"path": str(args.lora.resolve()), "strength": args.lora_strength}]
+            print(f"H3_LORA_READY={args.lora.name} strength={args.lora_strength}", flush=True)
+        media_file.write_text(json.dumps(media), encoding="utf-8")
+        command += ["--media", str(media_file)]
+        if args.image:
+            command += ["--task", "i2va"]
     run(command, cwd=FREEVIDEO, env=env, log_path=OUTPUT / f"freevideo_t4_{tag}.run.log",
         watch_logs=[("encoder", clip.with_suffix(".encoding.log")),
                     ("video", clip.with_suffix(".engine.log"))])
